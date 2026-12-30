@@ -1,0 +1,141 @@
+# Spanish (Español)
+#
+# Every text stands here in English first, and below it in Spanish.
+
+Cancel
+Cancelar
+
+OK
+Aceptar
+
+Done
+Listo
+
+Close
+Cerrar
+
+Back
+Atrás
+
+Home
+Inicio
+
+Open APK
+Abrir APK
+
+Network on
+Red activada
+
+Network off
+Red desactivada
+
+Dynamic FPS
+FPS dinámico
+
+Dynamic (follows the monitor, as needed)
+Dinámico (sigue al monitor según necesidad)
+
+Window
+Ventana
+
+Full screen
+Pantalla completa
+
+Exit full screen
+Salir de pantalla completa
+
+Rotate screen
+Rotar pantalla
+
+Show FPS
+Mostrar FPS
+
+Game mode: automatic
+Modo juego: automático
+
+Game mode: on
+Modo juego: activado
+
+Game mode: off
+Modo juego: desactivado
+
+game mode
+modo juego
+
+Android apps
+Apps de Android
+
+All files
+Todos los archivos
+
+Copied to Downloads: {0}
+Copiado a Descargas: {0}
+
+{0} {0|file|files} copied to Downloads
+{0} {0|archivo copiado|archivos copiados} a Descargas
+
+{0} can't be copied: {1}
+No se puede copiar {0}: {1}
+
+The file can't be copied to {0}
+No se puede copiar el archivo a {0}
+
+The home screen
+Pantalla de inicio
+
+This app only works in portrait
+Esta app solo funciona en vertical
+
+This app only works in landscape
+Esta app solo funciona en horizontal
+
+An app wants to open this page in the browser:
+Una app quiere abrir esta página en el navegador:
+
+The details are in the storage folder, in the file tinydroid.log.
+Los detalles están en la carpeta storage, en el archivo tinydroid.log.
+
+Tinydroid is already running on this computer. A computer can only run one.
+Tinydroid ya se está ejecutando en esta computadora. Solo puede ejecutarse uno a la vez.
+
+Close that one first, then check again.
+Cierra esa instancia primero y vuelve a comprobar.
+
+The folder "image" is missing. It belongs next to {0}.
+Falta la carpeta "image". Debe estar junto a {0}.
+
+Extract the whole ZIP file to a folder first, then start {0} from there.
+Extrae todo el archivo ZIP en una carpeta primero y ejecuta {0} desde allí.
+
+The next time you open this game, its picture will be as sharp as the monitor. F11 brings the window back.
+La próxima vez que abras este juego, se verá tan nítido como el monitor. F11 vuelve a la ventana.
+
+Put the .apk file into {0}/data/app
+Coloca el archivo .apk en {0}/data/app
+
+Files
+Archivos
+
+Settings
+Ajustes
+
+Installing
+Instalando
+
+RAM of the whole system, limit {0} MB
+RAM del sistema, límite {0} MB
+
+Open
+Abrir
+
+Clear data
+Borrar datos
+
+Uninstall
+Desinstalar
+
+Cleared the data of {0}
+Datos de {0} borrados
+
+This APK can't be read
+No se puede leer este APK

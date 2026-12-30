@@ -38,6 +38,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
 
     /** A window of an activity has drawn itself. Nothing moves here when activities change: with its first picture it has arrived. */
     synchronized void drawn(IBinder t) {
+        Wm.reportApp();
         Act a = of(t);
         if (a != null && a.waits != null) seen(a);
         if (a == null || !a.enters) return;

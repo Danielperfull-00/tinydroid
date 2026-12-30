@@ -1,80 +1,109 @@
 package id.tinydroid.home;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.os.*;
-import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
+import java.text.SimpleDateFormat;
 import java.util.*;
 import tinydroid.Apps;
-import tinydroid.Browse;
-import tinydroid.Stats;
 import tinydroid.Sys;
 
 import static tinydroid.Sys.tr;
 
-/** The home screen: a clock, what the whole system costs, and the apps. */
+/** Modern dark/light home launcher with clean clock, RAM bar, and responsive app grid. */
 public class Home extends Activity {
     static final int LIMIT = 50;
     final Handler h = new Handler(Looper.getMainLooper());
     final List<Apps.App> apps = new ArrayList<>();
     final Map<String, Bitmap> icons = new HashMap<>();
     int waiting, seen;
-    /** The app that the keys have come to: the choice stays with it when others come or go. */
-    String chosen = "";
+    boolean dark;
     Grid grid;
     TextView clock, date, used;
     Gauge gauge;
-    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    TextView text(float sp, int color, String font) { TextView t = new TextView(this); t.setTextSize(sp); t.setTextColor(color); t.setTypeface(Typeface.create(font, 0)); t.setIncludeFontPadding(false); return t; }
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    boolean isNight() { return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES; }
+
+    TextView text(float sp, int color, String font) {
+        TextView t = new TextView(this);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(Typeface.create(font, 0));
+        t.setIncludeFontPadding(false);
+        return t;
+    }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        dark = isNight();
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            | (dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+        );
+        boolean lies = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+
         LinearLayout root = new LinearLayout(this);
-        // a device that lies has the clock beside the apps and not above them
-        boolean lies = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         root.setOrientation(lies ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        root.setBackground(new Clouds(getResources().getDisplayMetrics().density));
+        root.setBackground(new Backdrop(dark));
+
+        // Header: clean clock & date
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.VERTICAL);
-        top.setPadding(dp(24), dp(60), dp(24), 0);
-        clock = text(68, Color.WHITE, "sans-serif-light");
-        date = text(16, 0xffdbe8ff, "sans-serif");
-        top.addView(clock);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.topMargin = dp(6);
-        top.addView(date, lp);
-        root.addView(top, lies ? new LinearLayout.LayoutParams(dp(250), -1) : new LinearLayout.LayoutParams(-1, dp(236)));
+        top.setGravity(lies ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM);
+        top.setPadding(dp(24), dp(lies ? 28 : 48), dp(24), dp(lies ? 28 : 22));
 
+        int clockCol = dark ? 0xfff5f7fa : 0xff0f172a;
+        int dateCol = dark ? 0xff9aa5bd : 0xff475569;
+        clock = text(lies ? 50 : 54, clockCol, "sans-serif-light");
+        clock.setSingleLine(true);
+        clock.setLetterSpacing(-0.02f);
+        date = text(14, dateCol, "sans-serif");
+        date.setSingleLine(true);
+        top.addView(clock);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-2, -2);
+        dl.topMargin = dp(4);
+        top.addView(date, dl);
+
+        root.addView(top, lies ? new LinearLayout.LayoutParams(dp(240), -1) : new LinearLayout.LayoutParams(-1, dp(164)));
+
+        // Main sheet
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable g = new GradientDrawable();
-        g.setColor(Color.WHITE);
-        float r = dp(26);
+        g.setColor(dark ? 0xff16181f : 0xffffffff);
+        float r = dp(24);
         g.setCornerRadii(lies ? new float[] { r, r, 0, 0, 0, 0, r, r } : new float[] { r, r, r, r, 0, 0, 0, 0 });
+        if (dark) g.setStroke(dp(1), 0xff232734);
         sheet.setBackground(g);
-        sheet.setPadding(dp(12), dp(lies ? 34 : 18), dp(12), 0);
+        sheet.setPadding(dp(14), dp(lies ? 26 : 18), dp(14), 0);
+
+        // Compact RAM meter row
         LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.BOTTOM);
-        // the text beside the number may need two lines: put on one line with the first of them, the number would go out at the top
-        row.setBaselineAligned(false);
-        row.setPadding(dp(12), 0, dp(12), 0);
-        used = text(24, 0xff0b2a6f, "sans-serif-medium");
-        TextView of = text(14, 0xff4a5a78, "sans-serif");
-        of.setText(tr("RAM of the whole system, limit {0} MB", LIMIT));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), 0, dp(8), 0);
+        used = text(18, dark ? 0xfff1f5f9 : 0xff0f172a, "sans-serif-medium");
+        TextView of = text(12, dark ? 0xff8b95ab : 0xff64748b, "sans-serif");
+        of.setText(tr("RAM del sistema · límite {0} MB", LIMIT));
+        of.setSingleLine(true);
+        of.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(used);
-        LinearLayout.LayoutParams ol = new LinearLayout.LayoutParams(0, -2, 1); ol.setMarginStart(dp(10)); ol.bottomMargin = dp(2);
+        LinearLayout.LayoutParams ol = new LinearLayout.LayoutParams(0, -2, 1);
+        ol.setMarginStart(dp(8));
         row.addView(of, ol);
         sheet.addView(row);
-        gauge = new Gauge(this);
-        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(-1, dp(8)); gl.setMargins(dp(12), dp(10), dp(12), dp(10));
+
+        gauge = new Gauge(this, dark);
+        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(-1, dp(6));
+        gl.setMargins(dp(8), dp(8), dp(8), dp(12));
         sheet.addView(gauge, gl);
+
         grid = new Grid(this);
         sheet.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(sheet, lies ? new LinearLayout.LayoutParams(0, -1, 1) : new LinearLayout.LayoutParams(-1, 0, 1));
@@ -82,18 +111,21 @@ public class Home extends Activity {
         reload();
     }
 
-    @Override protected void onResume() { super.onResume(); h.post(tick); h.post(meter); h.postDelayed(stats, Stats.untold() ? 200 : 1500); }
-    @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); h.removeCallbacks(meter); h.removeCallbacks(stats); }
+    @Override protected void onResume() { super.onResume(); h.post(tick); h.post(meter); }
+    @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); h.removeCallbacks(meter); }
     @Override public void onBackPressed() { }
 
     final Runnable tick = new Runnable() { public void run() {
         Date d = new Date();
-        // without the part of the day, which is plain to see
-        clock.setText(android.text.format.DateFormat.getTimeFormat(Home.this).format(d).replaceAll("[^\\p{Nd}:.]+", ""));
+        boolean h24 = android.text.format.DateFormat.is24HourFormat(Home.this);
         Locale l = getResources().getConfiguration().getLocales().get(0);
-        date.setText(new java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(l, "EEEEdMMMMy"), l).format(d));
+        clock.setText(new SimpleDateFormat(h24 ? "HH:mm" : "h:mm", l).format(d));
+        String ds = new SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(l, "EEEEdMMMM"), l).format(d);
+        if (!ds.isEmpty()) ds = Character.toUpperCase(ds.charAt(0)) + ds.substring(1);
+        date.setText(ds);
         h.postDelayed(this, 60_000 - System.currentTimeMillis() % 60_000 + 20);
     } };
+
     final Runnable meter = new Runnable() { int last = -1; public void run() {
         if (seen != Apps.turn && waiting == 0) reload();
         long[] m = Sys.memory();
@@ -102,35 +134,18 @@ public class Home extends Activity {
         h.postDelayed(this, 2000);
     } };
 
-    private AlertDialog notice;
-    /** Says once that statistics are sent, and where it is written what is in them and how to turn them off. Nothing goes out before somebody has closed it. It comes early, before a finger is on its way to an app. */
-    final Runnable stats = () -> {
-        if (!Stats.untold()) { Stats.send(); return; }
-        if (notice != null && notice.isShowing()) return;
-        notice = new AlertDialog.Builder(this).setTitle(tr("Tinydroid sends statistics"))
-            .setMessage(tr("Once a day Tinydroid reports how well it ran, which apps crashed, and what kind of computer it runs on. This helps us fix problems.")).setView(more(this, 24))
-            .setPositiveButton(android.R.string.ok, null).setOnDismissListener(d -> Stats.on(true)).show();
-        // Enter is for the button, although the link stands before it
-        Button ok = notice.getButton(AlertDialog.BUTTON_POSITIVE);
-        ok.setFocusedByDefault(true); ok.requestFocus();
-    };
-    /** The page about that, for the browser of this computer. Whoever opens it has not answered the notice, which is still there when they come back. `side`: how far from the edges it stands */
     static TextView more(Activity a, int side) {
         float k = a.getResources().getDisplayMetrics().density;
-        TextView t = new TextView(a);
-        t.setText(tr("What is sent, and how to turn it off")); t.setTextSize(15); t.setTextColor(Browse.BLUE); t.setPaintFlags(t.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
-        t.setGravity(Gravity.CENTER_VERTICAL); t.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START); t.setMinHeight(Math.round(48 * k)); t.setPadding(Math.round(side * k), 0, Math.round(side * k), 0);
-        t.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x1f1f57c3), null, new ColorDrawable(-1)));
-        t.setOnClickListener(v -> Sys.host("url " + Stats.PAGE));
-        return t;
+        TextView tv = new TextView(a);
+        tv.setText(tr("What is sent, and how to turn it off")); tv.setTextSize(15); tv.setTextColor(0xff3b82f6); tv.setPaintFlags(tv.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+        tv.setGravity(Gravity.CENTER_VERTICAL); tv.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START); tv.setMinHeight(Math.round(48 * k)); tv.setPadding(Math.round(side * k), 0, Math.round(side * k), 0);
+        tv.setOnClickListener(v -> Sys.host("url " + tinydroid.Stats.PAGE));
+        return tv;
     }
-
-    /** Show what is known, then look into new files one at a time. */
     void reload() {
         apps.clear();
         seen = Apps.turn;
         for (Apps.App a : Apps.list()) if (!a.home && !a.main.isEmpty()) apps.add(a);
-        // the file manager and the settings are parts of this app
         for (String[] x : new String[][] { { "/files", "Files", tr("Files") }, { "/settings", "Settings", tr("Settings") } }) {
             Apps.App f = new Apps.App();
             f.file = x[0]; f.pkg = getPackageName(); f.main = "id.tinydroid.home." + x[1]; f.label = x[2]; f.version = "";
@@ -141,10 +156,17 @@ public class Home extends Activity {
         waiting = w.size();
         grid.fill();
         if (w.isEmpty()) { names(); return; }
-        new Thread(() -> { Apps.App a = Apps.add(w.get(0)); h.post(a == null && new java.io.File(w.get(0)).exists() ? () -> { Toast.makeText(this, tr("This APK can't be read"), 1).show(); waiting = 0; grid.fill(); } : this::reload); }, "installer").start();
+        new Thread(() -> {
+            Apps.App a = Apps.add(w.get(0));
+            h.post(a == null && new java.io.File(w.get(0)).exists() ? () -> {
+                Toast.makeText(this, tr("This APK can't be read"), 1).show();
+                waiting = 0;
+                grid.fill();
+            } : this::reload);
+        }, "installer").start();
     }
+
     private static String asked;
-    /** What apps are called in the language that the device speaks now: they are asked once more, one after the other, and keep their old names until then. */
     void names() {
         final List<String> l = new ArrayList<>();
         for (Apps.App a : apps) if (!own(a) && !a.named) l.add(a.file);
@@ -152,162 +174,169 @@ public class Home extends Activity {
         asked = Apps.tongues();
         new Thread(() -> { for (String f : l) Apps.add(f); h.post(this::reload); }, "names").start();
     }
-    void open(Apps.App a) { startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.pkg, a.main).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)); }
+
+    void open(Apps.App a) {
+        startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.pkg, a.main)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+    }
+
     static boolean own(Apps.App a) { return a.file.equals("/files") || a.file.equals("/settings"); }
+
     void menu(Apps.App a) {
         if (own(a)) { open(a); return; }
         final List<String> l = new ArrayList<>();
         l.add(tr("Open"));
         l.add(tr("Clear data"));
         if (!a.system) l.add(tr("Uninstall"));
-        new AlertDialog.Builder(this).setTitle(a.label + " " + a.version).setItems(l.toArray(new String[0]), (d, i) -> {
-            if (i == 0) open(a); else if (i == 1) { Apps.clear(a); Toast.makeText(this, tr("Cleared the data of {0}", a.label), 0).show(); } else { Apps.remove(a); reload(); }
+        new android.app.AlertDialog.Builder(this).setTitle(a.label + " " + a.version).setItems(l.toArray(new String[0]), (d, i) -> {
+            if (i == 0) open(a);
+            else if (i == 1) { Apps.clear(a); Toast.makeText(this, tr("Cleared the data of {0}", a.label), 0).show(); }
+            else { Apps.remove(a); reload(); }
         }).show();
     }
 
-    /** Four columns of apps, drawn by one view. */
     class Grid extends ScrollView {
-        final Cells c;
-        // (the focus is for what is in it)
-        Grid(Context x) { super(x); setFocusable(false); setVerticalScrollBarEnabled(false); c = new Cells(x); addView(c, new FrameLayout.LayoutParams(-1, -2)); }
-        void fill() { c.find(); c.requestLayout(); c.invalidate(); }
+        final Board board;
+        Grid(Context c) { super(c); setVerticalScrollBarEnabled(false); board = new Board(c); addView(board); }
+        void fill() { board.requestLayout(); board.invalidate(); }
     }
-    class Cells extends View {
-        final Paint p = new Paint(3), t = new Paint(1), s = new Paint(1);
-        final Rect src = new Rect(); final RectF dst = new RectF();
-        final int H = dp(100); int down = -1;
-        /** Where the keys are. Only somebody who uses them sees the frame around it. */
-        int at;
-        final Runnable hold = new Runnable() { public void run() { if (down >= 0 && down < apps.size()) { int k = down; down = -1; invalidate(); menu(apps.get(k)); } } };
-        Cells(Context x) { super(x); setFocusable(true); setDefaultFocusHighlightEnabled(false); t.setTextSize(dp(12.5f)); t.setColor(0xff17233d); t.setTextAlign(Paint.Align.CENTER); s.setTextSize(dp(11)); s.setColor(0xff5b6b8a); s.setTextAlign(Paint.Align.CENTER); setContentDescription(tr("Apps")); }
-        /** The first one is on the right where one reads from there. */
-        private boolean back() { return getLayoutDirection() == LAYOUT_DIRECTION_RTL; }
-        int count() { return apps.size() + waiting + 1; }
-        String id(Apps.App a) { return a.pkg + "/" + a.main; }
-        void choose(int i) { at = i; chosen = i < apps.size() ? id(apps.get(i)) : "+"; }
-        /** Where is it now? If it is gone, the one that has taken its place is next. */
-        void find() {
-            at = chosen.isEmpty() ? 0 : Math.min(chosen.equals("+") ? count() : at, count() - 1);
-            for (int i = 0; i < apps.size(); i++) if (id(apps.get(i)).equals(chosen)) at = i;
+
+    class Board extends View {
+        final Paint p = new Paint(1), t = new Paint(1), s = new Paint(1);
+        final RectF dst = new RectF();
+        final int i56 = dp(54), H = dp(102);
+        int down = -1, cols = 4;
+        final Runnable hold = () -> { if (down >= 0 && down < apps.size()) { Apps.App a = apps.get(down); down = -1; invalidate(); menu(a); } };
+
+        Board(Context c) {
+            super(c);
+            t.setTextSize(dp(12.5f)); t.setTextAlign(Paint.Align.CENTER);
+            t.setColor(dark ? 0xffe2e8f0 : 0xff1e293b);
+            s.setTextSize(dp(10.5f)); s.setTextAlign(Paint.Align.CENTER);
+            s.setColor(dark ? 0xff7c879e : 0xff64748b);
         }
-        void show() { requestRectangleOnScreen(new Rect(0, at / 4 * H, getWidth(), at / 4 * H + H)); }
-        void go(int i) { choose(i); if (i < apps.size()) open(apps.get(i)); else if (i == count() - 1) Sys.host("pick"); }
-        @Override protected void onMeasure(int w, int hh) { setMeasuredDimension(MeasureSpec.getSize(w), (count() + 3) / 4 * H + dp(8)); }
+
+        int count() { return apps.size() + waiting + 1; }
+        int calcCols(int width) { return Math.max(2, Math.min(7, width / dp(88))); }
+        boolean back() { return getLayoutDirection() == LAYOUT_DIRECTION_RTL; }
+
+        @Override protected void onMeasure(int w, int h) {
+            int W = MeasureSpec.getSize(w);
+            cols = calcCols(W);
+            int rows = (count() + cols - 1) / cols;
+            setMeasuredDimension(W, rows * H + dp(18));
+        }
+
         @Override protected void onDraw(Canvas c) {
-            int w = getWidth() / 4, i56 = dp(56);
-            for (int i = 0; i < count(); i++) {
-                int x = (back() ? 3 - i % 4 : i % 4) * w, y = i / 4 * H, cx = x + w / 2, top = y + dp(8);
-                dst.set(cx - i56 / 2f, top, cx + i56 / 2f, top + i56);
-                if (i == down) { p.setColor(0x14000000); c.drawRoundRect(x + dp(2), y + dp(2), x + w - dp(2), y + H - dp(4), dp(14), dp(14), p); }
-                if (i == at && isFocused()) { p.setColor(Browse.BLUE); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(dp(3)); c.drawRoundRect(x + dp(2), y + dp(2), x + w - dp(2), y + H - dp(1), dp(14), dp(14), p); p.setStyle(Paint.Style.FILL); }
-                String n, m = "";
+            cols = calcCols(getWidth());
+            float w = getWidth() / (float) cols;
+            int n = count();
+            for (int i = 0; i < n; i++) {
+                int col = i % cols, row = i / cols;
+                float cx = (back() ? cols - 1 - col : col) * w + w / 2f;
+                float top = row * H + dp(12);
+                if (i == down) {
+                    p.setColor(dark ? 0x223b82f6 : 0x162563eb);
+                    c.drawRoundRect(cx - w / 2f + dp(4), top - dp(6), cx + w / 2f - dp(4), top + H - dp(10), dp(14), dp(14), p);
+                }
+                float sz = Math.min(i56, w * 0.62f);
+                dst.set(cx - sz / 2f, top, cx + sz / 2f, top + sz);
+                String label, sub = "";
                 if (i < apps.size()) {
                     Apps.App a = apps.get(i);
-                    n = a.label;
-                    int r = a.ram();
-                    if (r > 0) m = Math.round(r / 1024f) + " MB";
-                    if (own(a)) { if (a.file.equals("/files")) files(c); else knobs(c); c.drawText(n, cx, top + i56 + dp(17), t); continue; }
-                    Bitmap b = icons.get(a.pkg);
-                    if (b == null) { b = a.icon(); if (b != null) icons.put(a.pkg, b); }
-                    p.setColor(0xff000000);
-                    if (b != null) c.drawBitmap(b, null, dst, p); else { p.setColor(0xffd5e3fb); c.drawRoundRect(dst, dp(14), dp(14), p); }
+                    label = a.label;
+                    int rm = a.ram(); if (rm > 0) sub = Math.round(rm / 1024f) + " MB";
+                    if (a.file.equals("/files")) files(c);
+                    else if (a.file.equals("/settings")) knobs(c);
+                    else {
+                        Bitmap bm = icons.get(a.pkg);
+                        if (bm == null && !icons.containsKey(a.pkg)) { bm = a.icon(); if (bm != null) icons.put(a.pkg, bm); }
+                        if (bm != null) c.drawBitmap(bm, null, dst, p);
+                        else { p.setColor(dark ? 0xff252b3a : 0xffe2e8f0); c.drawRoundRect(dst, dp(15), dp(15), p); }
+                    }
                 } else {
-                    boolean add = i == count() - 1;
-                    n = add ? tr("Open APK") : tr("Installing");
-                    p.setColor(add ? 0xffe4edfc : 0xffd5e3fb);
-                    c.drawRoundRect(dst, dp(16), dp(16), p);
-                    p.setColor(0xff1f57c3);
-                    float q = dp(2.2f) / 2f, k = dp(11), cy = top + i56 / 2f;
-                    if (add) { c.drawRoundRect(cx - k, cy - q, cx + k, cy + q, q, q, p); c.drawRoundRect(cx - q, cy - k, cx + q, cy + k, q, q, p); }
-                    else for (int j = -1; j <= 1; j++) c.drawCircle(cx + j * dp(10), cy, dp(3), p);
+                    boolean add = i == n - 1;
+                    label = add ? tr("Open APK") : tr("Installing");
+                    p.setColor(dark ? 0xff1e2433 : 0xffeef2ff);
+                    c.drawRoundRect(dst, dp(15), dp(15), p);
+                    p.setColor(dark ? 0xff60a5fa : 0xff2563eb);
+                    float q = dp(2.2f) / 2f, k = sz * 0.19f, cy = top + sz / 2f;
+                    if (add) {
+                        c.drawRoundRect(cx - k, cy - q, cx + k, cy + q, q, q, p);
+                        c.drawRoundRect(cx - q, cy - k, cx + q, cy + k, q, q, p);
+                    } else {
+                        for (int j = -1; j <= 1; j++) c.drawCircle(cx + j * dp(9), cy, dp(2.8f), p);
+                    }
                 }
-                c.drawText(fit(n, w - dp(6)), cx, top + i56 + dp(17), t);
-                if (!m.isEmpty()) c.drawText(m, cx, top + i56 + dp(31), s);
+                c.drawText(fit(label, w - dp(6)), cx, top + sz + dp(17), t);
+                if (!sub.isEmpty()) c.drawText(sub, cx, top + sz + dp(31), s);
             }
         }
-        /** A folder in the colours of the clouds */
+
         void files(Canvas c) {
             float x = dst.left, y = dst.top, z = dst.width();
-            p.setColor(0xff0b2a6f); c.drawRoundRect(dst, dp(15), dp(15), p);
-            p.setColor(0xff5a91e4); c.drawRoundRect(x + z * .22f, y + z * .27f, x + z * .52f, y + z * .5f, z * .05f, z * .05f, p);
-            p.setColor(0xffe9f2ff); c.drawRoundRect(x + z * .22f, y + z * .35f, x + z * .78f, y + z * .72f, z * .06f, z * .06f, p);
+            p.setColor(dark ? 0xff1f293d : 0xff1e3a8a); c.drawRoundRect(dst, dp(15), dp(15), p);
+            p.setColor(dark ? 0xff60a5fa : 0xff60a5fa); c.drawRoundRect(x + z * .22f, y + z * .28f, x + z * .50f, y + z * .48f, z * .05f, z * .05f, p);
+            p.setColor(dark ? 0xffe2e8f0 : 0xffeff6ff); c.drawRoundRect(x + z * .22f, y + z * .36f, x + z * .78f, y + z * .72f, z * .06f, z * .06f, p);
         }
-        /** Three sliders */
+
         void knobs(Canvas c) {
-            float x = dst.left, y = dst.top, z = dst.width(), h = z * .035f;
-            p.setColor(0xff0b2a6f); c.drawRoundRect(dst, dp(15), dp(15), p);
-            float[] at = { .62f, .38f, .55f };
+            float x = dst.left, y = dst.top, z = dst.width(), hh = z * .034f;
+            p.setColor(dark ? 0xff1f293d : 0xff1e3a8a); c.drawRoundRect(dst, dp(15), dp(15), p);
+            float[] at = { .62f, .38f, .56f };
             for (int i = 0; i < 3; i++) {
-                float v = y + z * (.3f + .2f * i), k = x + z * at[i];
-                p.setColor(0xff5a91e4); c.drawRoundRect(x + z * .22f, v - h, x + z * .78f, v + h, h, h, p);
-                p.setColor(0xffe9f2ff); c.drawCircle(k, v, z * .075f, p);
+                float v = y + z * (.31f + .19f * i), k = x + z * at[i];
+                p.setColor(dark ? 0xff60a5fa : 0xff60a5fa); c.drawRoundRect(x + z * .22f, v - hh, x + z * .78f, v + hh, hh, hh, p);
+                p.setColor(dark ? 0xffe2e8f0 : 0xffeff6ff); c.drawCircle(k, v, z * .072f, p);
             }
         }
-        String fit(String n, float w) { if (t.measureText(n) <= w) return n; int k = t.breakText(n, true, w - t.measureText("…"), null); return n.substring(0, k).trim() + "…"; }
+
+        String fit(String n, float w) {
+            if (t.measureText(n) <= w) return n;
+            int k = t.breakText(n, true, w - t.measureText("…"), null);
+            return n.substring(0, Math.max(0, k)).trim() + "…";
+        }
+
         @Override public boolean onTouchEvent(MotionEvent e) {
-            int i = (int) (e.getY() / H) * 4 + Math.min(3, (int) ((back() ? getWidth() - 1 - e.getX() : e.getX()) * 4 / getWidth()));
+            int col = Math.min(cols - 1, Math.max(0, (int) ((back() ? getWidth() - 1 - e.getX() : e.getX()) * cols / getWidth())));
+            int i = (int) (e.getY() / H) * cols + col;
             switch (e.getAction()) {
                 case MotionEvent.ACTION_DOWN: down = i < count() ? i : -1; h.postDelayed(hold, ViewConfiguration.getLongPressTimeout()); invalidate(); return true;
-                case MotionEvent.ACTION_UP: h.removeCallbacks(hold); if (down == i && i >= 0) go(i); down = -1; invalidate(); return true;
+                case MotionEvent.ACTION_UP: h.removeCallbacks(hold); if (down == i && i >= 0) { if (i < apps.size()) open(apps.get(i)); else if (i == count() - 1) Sys.host("pick"); } down = -1; invalidate(); return true;
                 case MotionEvent.ACTION_CANCEL: h.removeCallbacks(hold); down = -1; invalidate(); return true;
             }
             return true;
         }
-        /** The arrows go from one to the next, and Enter is a finger: short to open, long for the menu. */
-        @Override public boolean onKeyDown(int k, KeyEvent e) {
-            int n = count(), to;
-            switch (k) {
-                case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                    if (e.getRepeatCount() == 0) { down = at; h.postDelayed(hold, ViewConfiguration.getLongPressTimeout()); invalidate(); }
-                    return true;
-                case KeyEvent.KEYCODE_MENU: if (at < apps.size()) menu(apps.get(at)); return true;
-                case KeyEvent.KEYCODE_DPAD_UP: to = at - 4; break;
-                // (the last row may be shorter)
-                case KeyEvent.KEYCODE_DPAD_DOWN: to = at / 4 < (n - 1) / 4 ? Math.min(at + 4, n - 1) : n; break;
-                case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_RIGHT: to = k == KeyEvent.KEYCODE_DPAD_RIGHT != back() ? at + 1 : at - 1; if (to / 4 != at / 4) to = n; break;
-                default: return super.onKeyDown(k, e);
-            }
-            if (to < 0 || to >= n) return false;
-            choose(to); show(); invalidate();
-            return true;
-        }
-        @Override public boolean onKeyUp(int k, KeyEvent e) {
-            if (k != KeyEvent.KEYCODE_DPAD_CENTER && k != KeyEvent.KEYCODE_ENTER && k != KeyEvent.KEYCODE_NUMPAD_ENTER) return super.onKeyUp(k, e);
-            int i = down; h.removeCallbacks(hold); down = -1; invalidate();
-            if (i >= 0 && i < count() && !e.isCanceled()) go(i);
-            return true;
-        }
-        @Override protected void onFocusChanged(boolean on, int d, Rect r) {
-            super.onFocusChanged(on, d, r);
-            if (on) post(this::show); else { h.removeCallbacks(hold); down = -1; }
-            invalidate();
-        }
     }
+
     static class Gauge extends View {
-        final Paint p = new Paint(1); float v;
-        Gauge(Context c) { super(c); }
+        final Paint p = new Paint(1);
+        final boolean dark;
+        float v;
+        Gauge(Context c, boolean dark) { super(c); this.dark = dark; }
         void set(float x) { v = Math.min(1, x); invalidate(); }
-        @Override protected void onDraw(Canvas c) { float w = getWidth(), h = getHeight(), r = h / 2; if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) c.scale(-1, 1, w / 2, 0); p.setColor(0xffdce7fa); c.drawRoundRect(0, 0, w, h, r, r, p); p.setColor(0xff1f57c3); c.drawRoundRect(0, 0, Math.max(h, w * v), h, r, r, p); }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), hh = getHeight(), r = hh / 2f;
+            p.setColor(dark ? 0xff252a38 : 0xffe2e8f0);
+            c.drawRoundRect(0, 0, w, hh, r, r, p);
+            p.setColor(dark ? 0xff3b82f6 : 0xff2563eb);
+            c.drawRoundRect(0, 0, Math.max(hh, w * v), hh, r, r, p);
+        }
     }
-    /** Mega mendung, the layered clouds of Cirebon batik: a few circles, no bitmap. */
-    static class Clouds extends Drawable {
-        static final int[] C = { 0xff113585, 0xff1a49a8, 0xff2c66cb, 0xff5a91e4, 0xff9dc2f5, 0xffe9f2ff };
-        // cloud: centre x, y and size, then puffs: dx, dy, r
-        static final float[][] K = { { 306, 66, 0.95f, 0, 0, 16, 20, -7, 20, 44, 2, 15, -22, 5, 11, 64, 8, 8 }, { 372, 158, 0.8f, 0, 0, 20, -26, 8, 14, -46, 12, 9, 20, -12, 22 }, { 14, 232, 1f, 0, 0, 24, 30, -10, 18, 54, 2, 14, 74, 9, 8 }, { 222, 214, 0.75f, 0, 0, 18, 26, 6, 13, -26, 6, 13, 44, 12, 7, -46, 11, 8 } };
-        final Paint p = new Paint(1); final float d;
-        Clouds(float d) { this.d = d; }
+
+    /** Sleek minimal gradient backdrop with soft radial glow (no cartoon clouds). */
+    static class Backdrop extends Drawable {
+        final boolean dark;
+        final Paint p = new Paint(1);
+        Backdrop(boolean dark) { this.dark = dark; }
         @Override public void draw(Canvas c) {
-            c.drawColor(0xff0b2a6f);
-            c.save();
-            c.clipRect(0, 0, getBounds().width(), 270 * d);
-            // the clock stands on the other side then
-            if (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) c.scale(-1, 1, getBounds().width() / 2f, 0);
-            for (float[] k : K) for (int l = 0; l < C.length; l++) {
-                p.setColor(C[l]);
-                float out = (C.length - 1 - l) * 5.5f;
-                for (int i = 3; i < k.length; i += 3) c.drawCircle((k[0] + k[i] * k[2]) * d, (k[1] + k[i + 1] * k[2]) * d, (k[i + 2] * k[2] + out) * d, p);
-            }
-            c.restore();
+            Rect b = getBounds();
+            int w = Math.max(1, b.width()), h = Math.max(1, b.height());
+            p.setShader(new LinearGradient(0, 0, w, h, dark ? 0xff0d1017 : 0xffeef2ff, dark ? 0xff161c2a : 0xffdce6fa, Shader.TileMode.CLAMP));
+            c.drawRect(b, p);
+            p.setShader(new RadialGradient(w * 0.85f, h * 0.08f, Math.max(w, h) * 0.55f, dark ? 0x402b58b8 : 0x4093c5fd, 0x00000000, Shader.TileMode.CLAMP));
+            c.drawRect(b, p);
+            p.setShader(null);
         }
         @Override public void setAlpha(int a) { }
         @Override public void setColorFilter(ColorFilter f) { }

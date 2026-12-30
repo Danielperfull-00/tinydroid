@@ -102,6 +102,15 @@ public abstract class Notes extends INotificationManager.Stub {
             else shown.add(s);
         }
         changed();
+        try {
+            if (n.extras != null && (n.flags & Notification.FLAG_ONGOING_EVENT) == 0) {
+                CharSequence ti = n.extras.getCharSequence(Notification.EXTRA_TITLE);
+                CharSequence tx = n.extras.getCharSequence(Notification.EXTRA_TEXT);
+                String t1 = ti == null ? "" : ti.toString().replace('\n', ' ').replace('\t', ' ').trim();
+                String t2 = tx == null ? "" : tx.toString().replace('\n', ' ').replace('\t', ' ').trim();
+                if (!t1.isEmpty() || !t2.isEmpty()) Sys.host("notify " + t1 + "\t" + t2);
+            }
+        } catch (Throwable ignored) { }
         if (n.getTimeoutAfter() > 0) new Handler(Boot.looper).postDelayed(() -> gone(s), n.getTimeoutAfter());
     }
     /** `all`: also one that belongs to a service in the foreground, which the app itself cannot take away */

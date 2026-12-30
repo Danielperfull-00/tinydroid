@@ -472,6 +472,14 @@ impl Machine {
     /// Hold the device another way: 0 to 3 quarters of a turn; "" for the other one of upright and lying. It counts for apps that do not ask for
     /// one of them.
     pub fn turn(&mut self, how: &str) { self.tell("Ltinydroid/Wm;", "user(Ljava/lang/String;)V", how) }
+    /// Resize the display to `w`x`h` pixels without forcing a rotation swap.
+    pub fn resize(&mut self, w: i32, h: i32) { self.tell("Ltinydroid/Wm;", "resize(Ljava/lang/String;)V", &format!("{w}x{h}")) }
+    /// Change the display DPI in place.
+    pub fn set_dpi(&mut self, dpi: i32) { self.tell("Ltinydroid/Wm;", "dpi(Ljava/lang/String;)V", &dpi.to_string()) }
+    /// Toggle Android night/dark mode in place.
+    pub fn set_night(&mut self, on: bool) { self.tell("Ltinydroid/Wm;", "night(Ljava/lang/String;)V", if on { "1" } else { "0" }) }
+    /// Change Android fontScale in place (e.g. 0.75..=1.75).
+    pub fn set_font_scale(&mut self, scale: f32) { self.tell("Ltinydroid/Wm;", "fontScale(Ljava/lang/String;)V", &format!("{scale:.2}")) }
     /// Who draws OpenGL from the next app on: "gpu", "cpu", or "auto" as it fits
     pub fn gl(&mut self, how: &str) { self.tell("Ltinydroid/Prefs;", "gl(Ljava/lang/String;)V", how) }
     /// May native code use several processors, from the next app on: "auto", or "1" for one only

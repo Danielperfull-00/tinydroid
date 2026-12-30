@@ -79,6 +79,32 @@ pub fn turn(vm: &mut Vm, r: i32) {
     vm.host.turned(w, h);
     rt_schedule(vm);
 }
+/// The host window has another size. What is on the screen stays briefly while windows redraw themselves in their new size.
+pub fn resize(vm: &mut Vm, w: i32, h: i32) {
+    let (w, h) = (w.clamp(320, 3840) & !1, h.clamp(320, 2160) & !1);
+    let until = vm.host.now() + 180_000_000;
+    let s = &mut vm.ext.fw.screen;
+    if (w, h) == (s.w, s.h) { return; }
+    (s.w, s.h) = (w, h);
+    s.damage = IRect::new(0, 0, w, h);
+    if s.seq != 0 { s.wait = until; }
+    if let Grab::Done(_) = s.grab { s.grab = Grab::Wanted; }
+    vm.ext.fw.stack.clear();
+    vm.host.turned(w, h);
+    rt_schedule(vm);
+}
+/// Change the logical display density (DPI) in place.
+pub fn set_dpi(vm: &mut Vm, dpi: i32) {
+    let dpi = dpi.clamp(120, 640);
+    let s = &mut vm.ext.fw.screen;
+    if s.dpi == dpi { return; }
+    s.dpi = dpi;
+    let (w, h) = (s.w, s.h);
+    s.damage = IRect::new(0, 0, w, h);
+    if let Grab::Done(_) = s.grab { s.grab = Grab::Wanted; }
+    vm.ext.fw.stack.clear();
+    rt_schedule(vm);
+}
 pub fn grab(vm: &mut Vm) -> Option<Vec<u32>> {
     let s = &mut vm.ext.fw.screen;
     match std::mem::take(&mut s.grab) {

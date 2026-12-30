@@ -24,6 +24,10 @@ public final class Sys {
     static native boolean made(java.io.FileDescriptor f);
     /** Hold the device another way. Width and height are others from now on. */
     static native void turn(int quarters);
+    /** Change the logical display resolution in place (width, height in pixels). */
+    static native void resize(int w, int h);
+    /** Change the logical display density (DPI) in place. */
+    static native void dpi(int dpi);
     /** Mode for games: smooth, and no limit for memory. */
     static native void game(boolean on);
     /** A number for something that is always the same on this device and on no other: 64 hex digits */

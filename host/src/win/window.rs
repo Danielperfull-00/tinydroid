@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 /// What the window wants from the program
 #[derive(Debug, Clone, PartialEq)]
-pub enum Ask { Install(String), Say(String), /* an address from the browser */ Link(String), Net, Fps(u32), /* hold it another way */ Turn, /* count pictures */ Meter, /* fill the monitor */ Full(bool), Game(&'static str), Close }
+pub enum Ask { Install(String), Say(String), /* an address from the browser */ Link(String), Net, Fps(u32), /* hold it another way */ Turn, /* resize display dynamically */ Resize(i32, i32), /* live DPI */ Dpi(i32), /* text size */ FontScale(f32), /* dark mode */ Night(bool), /* screenshot PNG + clipboard */ Shot, /* count pictures */ Meter, /* fill the monitor */ Full(bool), Game(&'static str), Close }
 enum In { Touch(i32, f32, f32), /* where the mouse is, how far to go, whether that is a notch of a wheel */ Wheel(f32, f32, f32, f32, bool), /* down or up, code, shift and the like */ Key(bool, i32, i32), Text(String), /* what an input method is working on */ Half(String) }
 struct State {
     wnd: H, tick: H, dev: (i32, i32), dots: i32, bar: i32, client: (i32, i32), at: Rect,
@@ -30,28 +30,38 @@ struct State {
     /// keys that are down, whether somebody writes text, whether the character of the last key is not wanted
     /* which keys are down, and what each went down as */ held: Vec<(usize, i32)>, /* an input method works on something; where its list of words belongs, in points of the device */ half: bool, caret: [i32; 4], typing: bool, mute: bool,
     game: bool, how: u8, /* when the mouse has moved last and where, and whether one sees it */ mouse: (i32, i32), moved: Option<Instant>, gone: bool,
+    /* freeform dynamic resolution resize; snap once after explicit Ctrl+R rotate; last requested size and drag debounce */ free: bool, snap: bool, last_sz: (i32, i32), drag_sz: (i32, i32), drag_at: Option<Instant>,
+    /* Minimalist DeX/MuMu top bar state */ pin: bool, night: bool, pre_full: Option<(i32, i32)>, app_name: String, info_text: String, app_icon: H, app_icon_dc: H, app_icon_old: H, app_icon_has: bool, exe_icon: H, font_bold: H, font_small: H, tray_on: bool, font_scale: f32,
 }
 static mut S: State = State {
     wnd: 0, tick: 0, dev: (0, 0), dots: 320, bar: 44, client: (0, 0), at: Rect { l: 0, t: 0, r: 0, b: 0 }, input: Vec::new(), asks: Vec::new(), down: false, hover: -1, press: -1, high: 0,
     whole: false, need: None, came: None, alone: None, parts: carry::Parts::NONE, again: Rect { l: 0, t: 0, r: 0, b: 0 }, when: 0, about: true,
     net: true, fps: 0, shown: false, old: 0, font: 0, leaving: false, modal: false, busy: false, turn: None, helper: 0, first: None, drawn: false, next: 0, place: Rect { l: 0, t: 0, r: 0, b: 0 },
     big: false, wish: false, up: false, back: Rect { l: 0, t: 0, r: 0, b: 0 }, later: None, zoom: 1., wide: false, askew: false, held: Vec::new(), half: false, caret: [0; 4], typing: false, mute: false, game: false, how: 0, mouse: (0, 0), moved: None, gone: false,
+    free: true, snap: false, last_sz: (0, 0), drag_sz: (0, 0), drag_at: None,
+    pin: false, night: false, pre_full: None, app_name: String::new(), info_text: String::new(), app_icon: 0, app_icon_dc: 0, app_icon_old: 0, app_icon_has: false, exe_icon: 0, font_bold: 0, font_small: 0, tray_on: false, font_scale: 1.0,
 };
 #[allow(static_mut_refs)]
 fn s() -> &'static mut State { unsafe { &mut S } }
 pub const CLASS: &str = "Tinydroid";
-const STYLE: u32 = 0x02cf_0000; // a normal window; what lies in it is left alone (gl.rs)
-const DARK: u32 = 0x1c0f0a; // colours are 0xBBGGRR here
-const LIGHT: u32 = 0xffe7db;
-const DIM: u32 = 0x8f7d6b;
-const LIT: u32 = 0x432418;
+const STYLE: u32 = 0x8207_0000; // borderless resizable window (no WS_CAPTION/WS_SYSMENU -> zero ghost buttons)
+const BG_LIGHT: u32 = 0x00f3_f3f3; // #F3F3F3 Windows 11 light titlebar
+const FG_LIGHT: u32 = 0x001a_1a1a; // #1A1A1A crisp ink
+const HOV_LIGHT: u32 = 0x00e5_e5e5; // #E5E5E5 Windows 11 light hover
+const SEP_LIGHT: u32 = 0x00e0_e0e0; // subtle light border
+const BG_DARK: u32 = 0x002b_2b2b; // #2B2B2B exact sampled from Phone Link (Plus)
+const FG_DARK: u32 = 0x00f0_f0f0; // #F0F0F0 crisp ink
+const HOV_DARK: u32 = 0x003d_3d3d; // smooth dark hover
+const SEP_DARK: u32 = 0x001f_1f1f; // hairline bottom border
+const CLOSE_HOV: u32 = 0x001c_2bc4; // #C42B1C Windows 11 close hover
+const BAR_DP: i32 = 32;
 /// The successor shows itself: this process is not needed any more.
 const GONE: u32 = 0x8001;
 
 /// Before anything asks for sizes: pixels are pixels.
 pub fn aware() { unsafe { let f = far("user32.dll", c"SetProcessDpiAwarenessContext"); if f != 0 { let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(f); f(-4); } } }
 fn dpi() -> i32 { unsafe { let d = GetDC(0); let v = GetDeviceCaps(d, 88); ReleaseDC(0, d); v.max(96) } }
-fn frame(w: i32, h: i32) -> (i32, i32) { let mut r = Rect { l: 0, t: 0, r: w, b: h }; unsafe { AdjustWindowRectEx(&mut r, STYLE, 0, 0x10); } (r.r - r.l, r.b - r.t) }
+fn frame(w: i32, h: i32) -> (i32, i32) { (w, h) }
 /// The biggest usual screen that fits on this one without scaling: width, height, dots per inch
 pub fn fit() -> (i32, i32, i32) {
     let mut a = Rect::default();
@@ -103,7 +113,9 @@ pub fn open(w: i32, h: i32, net: bool) {
         let t = s();
         t.dev = (w, h);
         t.net = net;
-        t.bar = 44 * dpi() / 96;
+        t.bar = BAR_DP * dpi() / 96;
+        t.exe_icon = icon;
+        if t.app_name.is_empty() { t.app_name = "Tinydroid".into(); }
         t.tick = CreateWaitableTimerExW(0, 0, 2, 0x1f_0003);
         if t.tick == 0 { t.tick = CreateWaitableTimerExW(0, 0, 0, 0x1f_0003); }
         let (fw, fh) = frame(w, h + t.bar);
@@ -113,14 +125,26 @@ pub fn open(w: i32, h: i32, net: bool) {
         let k = ((a.b - a.t) as f32 / fh as f32).min((a.r - a.l) as f32 / fw as f32).min(1.);
         let (fw, fh) = if k < 1. { frame((w as f32 * k) as i32, ((h + t.bar) as f32 * k) as i32) } else { (fw, fh) };
         t.zoom = k;
-        t.wnd = CreateWindowExW(0x10, name.as_ptr(), name.as_ptr(), STYLE, (a.l + a.r - fw) / 2, (a.t + a.b - fh) / 2, fw, fh, 0, 0, inst, 0);
+        let mut wx = (a.l + a.r - fw) / 2;
+        let mut wy = (a.t + a.b - fh) / 2;
+        if let Ok(pt) = std::fs::read_to_string(format!("{}\\window.pos", data())) {
+            if let Some((px, py)) = pt.trim().split_once(',') {
+                if let (Ok(px), Ok(py)) = (px.parse::<i32>(), py.parse::<i32>()) {
+                    wx = px.clamp(a.l, (a.r - fw).max(a.l));
+                    wy = py.clamp(a.t, (a.b - fh).max(a.t));
+                }
+            }
+        }
+        t.wnd = CreateWindowExW(0x10, name.as_ptr(), name.as_ptr(), STYLE, wx, wy, fw, fh, 0, 0, inst, 0);
         ime(false);
-        let f = far("dwmapi.dll", c"DwmSetWindowAttribute");
-        if f != 0 { let f: unsafe extern "system" fn(H, u32, *const i32, u32) -> i32 = std::mem::transmute(f); f(t.wnd, 20, &1, 4); f(t.wnd, 3, &1, 4); }
+        apply_theme();
+        if t.pin { SetWindowPos(t.wnd, -1, 0, 0, 0, 0, 0x0013); }
+        SetWindowPos(t.wnd, 0, 0, 0, 0, 0, 0x0027); // apply WM_NCCALCSIZE
     }
 }
 /// Where the bar begins. When the window fills the monitor there is none, unless the mouse asks for it at the lower edge.
-fn bar_top() -> i32 { let t = s(); t.client.1 - if t.big && !t.up { 0 } else { t.bar } }
+fn bar_top() -> i32 { 0 }
+fn top_offset() -> i32 { let t = s(); if t.big { 0 } else { t.bar } }
 /// The monitor that shows this window: all of it, or without the bar of tasks.
 unsafe fn monitor_of(w: H, all: bool) -> Rect { let mut i = [0i32; 10]; i[0] = 40; if GetMonitorInfoW(MonitorFromWindow(w, 2), i.as_mut_ptr()) == 0 { let mut a = Rect::default(); SystemParametersInfoW(0x30, 0, &mut a, 0); return a; } let k = if all { 1 } else { 5 }; Rect { l: i[k], t: i[k + 1], r: i[k + 2], b: i[k + 3] } }
 /// Give the window the shape of the device, around the middle of `r` and as far as there is room on the monitor.
@@ -148,9 +172,67 @@ unsafe fn follow() {
     t.whole = false;
     t.again = Rect::default();
     if !t.shown { return; }
-    if !t.big && IsZoomed(t.wnd) == 0 && IsIconic(t.wnd) == 0 { let mut r = Rect::default(); GetWindowRect(t.wnd, &mut r); shape(r); }
+    let snap = std::mem::take(&mut t.snap);
+    if (!t.free || snap) && !t.big && IsZoomed(t.wnd) == 0 && IsIconic(t.wnd) == 0 { let mut r = Rect::default(); GetWindowRect(t.wnd, &mut r); shape(r); }
     layout();
     InvalidateRect(t.wnd, std::ptr::null(), 0);
+}
+/// Set dynamic resolution resizing mode (read from storage at startup).
+pub fn set_free(on: bool) { s().free = on; }
+/// Compute clamped, even Android display dimensions for the current client area.
+fn client_dev() -> Option<(i32, i32)> {
+    let t = s();
+    if t.wnd == 0 || t.big || unsafe { IsIconic(t.wnd) != 0 } { return None; }
+    let cw = t.client.0;
+    let ch = t.client.1 - t.bar;
+    if cw < 100 || ch < 100 { return None; }
+    Some((cw.clamp(320, 3840) & !1, ch.clamp(320, 2160) & !1))
+}
+/// Clamp a requested size to fit comfortably inside the primary monitor work area.
+pub fn clamp_size(w: i32, h: i32) -> (i32, i32) {
+    let mut a = Rect::default();
+    unsafe { SystemParametersInfoW(0x30, 0, &mut a, 0); }
+    let edge = frame(0, 0);
+    let bar = 44 * dpi() / 96;
+    let mw = (a.r - a.l - edge.0).max(320);
+    let mh = (a.b - a.t - edge.1 - bar).max(320);
+    (w.clamp(320, mw) & !1, h.clamp(320, mh) & !1)
+}
+/// Queue a dynamic display resize to match the current client area.
+fn request_resize(save: bool) {
+    let t = s();
+    if !t.free || !t.shown { return; }
+    let Some((nw, nh)) = client_dev() else { return };
+    if (nw, nh) == t.dev && (t.last_sz == (0, 0) || (nw, nh) == t.last_sz) { return; }
+    if (nw, nh) != t.last_sz {
+        t.last_sz = (nw, nh);
+        t.asks.push(Ask::Resize(nw, nh));
+    }
+    if save { save_geom(); }
+}
+/// Persist current non-maximized window size and position to storage.
+pub fn save_geom() {
+    let t = s();
+    if t.wnd == 0 || t.big || unsafe { IsZoomed(t.wnd) != 0 || IsIconic(t.wnd) != 0 } { return; }
+    if let Some((nw, nh)) = client_dev() {
+        let _ = std::fs::write(format!("{}\\window.size", data()), format!("{nw}x{nh}"));
+    }
+    let mut r = Rect::default();
+    unsafe { GetWindowRect(t.wnd, &mut r); }
+    let _ = std::fs::write(format!("{}\\window.pos", data()), format!("{},{}", r.l, r.t));
+}
+/// Toggle dynamic resolution resizing mode and persist it in storage.
+fn toggle_free() {
+    let t = s();
+    t.free = !t.free;
+    let _ = std::fs::write(format!("{}\\window.free", data()), if t.free { "1" } else { "0" });
+    if t.free {
+        t.last_sz = (0, 0);
+        request_resize(true);
+    } else if !t.big && unsafe { IsZoomed(t.wnd) == 0 && IsIconic(t.wnd) == 0 } {
+        unsafe { let mut r = Rect::default(); GetWindowRect(t.wnd, &mut r); shape(r); }
+    }
+    t.asks.push(Ask::Say(if t.free { "Dynamic resize: ON".into() } else { "Dynamic resize: OFF (fixed aspect)".into() }));
 }
 /// The whole monitor for the picture, or a window again. The device stays as it is.
 unsafe fn fill(on: bool) {
@@ -158,20 +240,309 @@ unsafe fn fill(on: bool) {
     if t.big == on { return; }
     if on {
         GetWindowRect(t.wnd, &mut t.back);
+        t.pre_full = Some(t.dev);
         (t.big, t.up) = (true, false);
         let m = monitor_of(t.wnd, true);
         SetWindowLongPtrW(t.wnd, -16, 0x8200_0000 | if t.shown { 0x1000_0000 } else { 0 });
-        SetWindowPos(t.wnd, 0, m.l, m.t, m.r - m.l, m.b - m.t, 0x20);
+        SetWindowPos(t.wnd, if t.pin { -1 } else { 0 }, m.l, m.t, m.r - m.l, m.b - m.t, 0x20);
+        if t.free {
+            let mw = (m.r - m.l).clamp(320, 3840) & !1;
+            let mh = (m.b - m.t).clamp(320, 2160) & !1;
+            if (mw, mh) != t.dev {
+                t.last_sz = (mw, mh);
+                t.asks.push(Ask::Resize(mw, mh));
+            }
+        }
     } else {
         t.big = false;
+        t.up = false;
         SetWindowLongPtrW(t.wnd, -16, STYLE as isize | 0x1000_0000);
         let b = t.back;
-        SetWindowPos(t.wnd, 0, b.l, b.t, b.r - b.l, b.b - b.t, 0x24);
-        // it may have been turned meanwhile
-        if (b.r - b.l > b.b - b.t) != (t.dev.0 > t.dev.1) { shape(b); }
+        SetWindowPos(t.wnd, if t.pin { -1 } else { -2 }, b.l, b.t, b.r - b.l, b.b - b.t, 0x24);
+        apply_theme();
+        if !t.free && (b.r - b.l > b.b - b.t) != (t.dev.0 > t.dev.1) { shape(b); }
+        if t.free {
+            if let Some((pw, ph)) = t.pre_full.take() {
+                t.last_sz = (pw, ph);
+                t.asks.push(Ask::Resize(pw, ph));
+            } else {
+                t.last_sz = (0, 0);
+                request_resize(false);
+            }
+        }
     }
     layout();
     InvalidateRect(t.wnd, std::ptr::null(), 0);
+}
+pub fn set_pin(on: bool) { s().pin = on; }
+/// Read Windows 11 system theme (AppsUseLightTheme == 0 -> dark mode).
+fn sys_dark() -> bool {
+    unsafe {
+        let f = far("advapi32.dll", c"RegGetValueW");
+        if f == 0 { return true; }
+        let f: unsafe extern "system" fn(H, *const u16, *const u16, u32, *mut u32, *mut u32, *mut u32) -> i32 = std::mem::transmute(f);
+        let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let val = wide("AppsUseLightTheme");
+        let mut data = 1u32;
+        let mut size = 4u32;
+        // HKEY_CURRENT_USER = 0x8000_0001u32 as i32 as isize, RRF_RT_REG_DWORD = 0x10
+        if f(0x8000_0001u32 as i32 as isize, sub.as_ptr(), val.as_ptr(), 0x10, std::ptr::null_mut(), &mut data, &mut size) == 0 {
+            data == 0
+        } else {
+            true
+        }
+    }
+}
+pub fn sys_dark_pub() -> bool { sys_dark() }
+fn bar_dark() -> bool { sys_dark() }
+unsafe fn apply_theme() {
+    let t = s();
+    if t.wnd == 0 { return; }
+    let f = far("dwmapi.dll", c"DwmSetWindowAttribute");
+    if f != 0 {
+        let f: unsafe extern "system" fn(H, u32, *const i32, u32) -> i32 = std::mem::transmute(f);
+        let dark = if bar_dark() { 1 } else { 0 };
+        f(t.wnd, 20, &dark, 4); // immersive dark mode
+        f(t.wnd, 33, &2, 4); // DWMWCP_ROUND (Windows 11 rounded corners)
+        let border = (if dark != 0 { 0x003a_3a3a } else { SEP_LIGHT }) as i32;
+        f(t.wnd, 34, &border, 4); // DWMWA_BORDER_COLOR
+    }
+    let ext = far("dwmapi.dll", c"DwmExtendFrameIntoClientArea");
+    if ext != 0 {
+        #[repr(C)] struct Margins { l: i32, r: i32, t: i32, b: i32 }
+        let ext: unsafe extern "system" fn(H, *const Margins) -> i32 = std::mem::transmute(ext);
+        let m = Margins { l: 0, r: 0, t: 1, b: 0 };
+        ext(t.wnd, &m);
+    }
+}
+pub fn set_night(on: bool) { s().night = on; unsafe { apply_theme(); } }
+pub fn set_font_scale(f: f32) { s().font_scale = f.clamp(0.6, 2.0); }
+fn apply_dpi(dp: i32) {
+    let t = s();
+    let dp = dp.clamp(120, 640);
+    t.dots = dp;
+    let _ = std::fs::write(format!("{}\\window.dpi", data()), dp.to_string());
+    t.asks.push(Ask::Dpi(dp));
+}
+fn apply_font_scale(f: f32) {
+    let t = s();
+    let f = f.clamp(0.6, 2.0);
+    t.font_scale = f;
+    let _ = std::fs::write(format!("{}\\window.font", data()), format!("{f:.2}"));
+    t.asks.push(Ask::FontScale(f));
+}
+unsafe fn ask_dpi() {
+    let t = s();
+    let parent = t.wnd;
+    let inst = GetModuleHandleW(std::ptr::null());
+    let cls = wide("TinydroidDpiDlg");
+    static mut DONE: i32 = 0;
+    static mut EDIT: H = 0;
+    unsafe extern "system" fn dlg_proc(w: H, m: u32, a: usize, b: isize) -> isize {
+        match m {
+            0x111 => {
+                let id = (a & 0xffff) as usize;
+                if id == 1 { DONE = 1; return 0; }
+                if id == 2 { DONE = -1; return 0; }
+            }
+            0x10 => { DONE = -1; return 0; }
+            0x138 | 0x133 => {
+                let dark = bar_dark();
+                let bg = if m == 0x133 { if dark { 0x001e_1e1e } else { 0x00ff_ffff } } else { if dark { BG_DARK } else { BG_LIGHT } };
+                let f = far("gdi32.dll", c"SetBkColor");
+                if f != 0 {
+                    let f: unsafe extern "system" fn(H, u32) -> u32 = std::mem::transmute(f);
+                    f(a as H, bg);
+                }
+                SetTextColor(a as H, if dark { FG_DARK } else { FG_LIGHT });
+                return CreateSolidBrush(bg);
+            }
+            _ => {}
+        }
+        DefWindowProcW(w, m, a, b)
+    }
+    RegisterClassExW(&WndClass { size: std::mem::size_of::<WndClass>() as u32, style: 0, f: dlg_proc, cx: 0, wx: 0, inst, icon: 0, cursor: LoadCursorW(0, 32512), back: CreateSolidBrush(if bar_dark() { BG_DARK } else { BG_LIGHT }), menu: 0, name: cls.as_ptr(), small: 0 });
+    let d = dpi();
+    let px = |v: i32| v * d / 96;
+    let (dw, dh) = (px(270), px(150));
+    let mut pr = Rect::default();
+    GetWindowRect(parent, &mut pr);
+    let x = (pr.l + pr.r - dw) / 2;
+    let y = (pr.t + pr.b - dh) / 2;
+    DONE = 0;
+    let dlg = CreateWindowExW(0x0000_0001, cls.as_ptr(), wide("DPI manual").as_ptr(), 0x80c8_0000, x, y, dw, dh, parent, 0, inst, 0);
+    if dlg == 0 { return; }
+    let f = far("dwmapi.dll", c"DwmSetWindowAttribute");
+    if f != 0 {
+        let f: unsafe extern "system" fn(H, u32, *const i32, u32) -> i32 = std::mem::transmute(f);
+        let dark = if bar_dark() { 1 } else { 0 };
+        f(dlg, 20, &dark, 4);
+        f(dlg, 33, &2, 4);
+    }
+    let font = CreateFontW(-px(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    let lbl = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("Escribe el DPI (120 – 640):").as_ptr(), 0x5000_0000, px(16), px(16), px(228), px(20), dlg, 0, inst, 0);
+    EDIT = CreateWindowExW(0x0000_0200, wide("EDIT").as_ptr(), wide(&t.dots.to_string()).as_ptr(), 0x5001_2080, px(16), px(42), px(228), px(28), dlg, 10, inst, 0);
+    let ok_b = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Aplicar").as_ptr(), 0x5001_0001, px(84), px(82), px(76), px(28), dlg, 1, inst, 0);
+    let cancel_b = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Cancelar").as_ptr(), 0x5001_0000, px(168), px(82), px(76), px(28), dlg, 2, inst, 0);
+    for c in [lbl, EDIT, ok_b, cancel_b] { SendMessageW(c, 0x30, font as usize, 1); }
+    EnableWindow(parent, 0);
+    ShowWindow(dlg, 5);
+    SetFocus(EDIT);
+    SendMessageW(EDIT, 0xB1, 0, -1);
+    let mut msg = Msg::default();
+    while DONE == 0 {
+        let gm = far("user32.dll", c"GetMessageW");
+        if gm == 0 { break; }
+        let gm: unsafe extern "system" fn(*mut Msg, H, u32, u32) -> i32 = std::mem::transmute(gm);
+        if gm(&mut msg, 0, 0, 0) <= 0 { break; }
+        if msg.msg == 0x100 {
+            if msg.w == 13 { DONE = 1; continue; }
+            if msg.w == 27 { DONE = -1; continue; }
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    let val = if DONE == 1 {
+        let mut buf = [0u16; 32];
+        let n = GetWindowTextW(EDIT, buf.as_mut_ptr(), 32) as usize;
+        String::from_utf16_lossy(&buf[..n]).trim().parse::<i32>().ok()
+    } else { None };
+    EnableWindow(parent, 1);
+    DestroyWindow(dlg);
+    DeleteObject(font);
+    SetForegroundWindow(parent);
+    if let Some(dp) = val { apply_dpi(dp); }
+}
+pub fn set_app_info(label: &str, bgra32: Option<&[u8]>) {
+    let t = s();
+    if !label.is_empty() { t.app_name = label.to_string(); }
+    if let Some(px) = bgra32 {
+        if px.len() == 32 * 32 * 4 {
+            unsafe {
+                if t.app_icon_dc != 0 {
+                    SelectObject(t.app_icon_dc, t.app_icon_old);
+                    DeleteObject(t.app_icon);
+                    DeleteDC(t.app_icon_dc);
+                    t.app_icon_dc = 0; t.app_icon = 0; t.app_icon_old = 0;
+                }
+                let i = Bmi { size: 40, w: 32, h: -32, planes: 1, bits: 32, comp: 0, image: 0, xp: 0, yp: 0, used: 0, imp: 0, mask: [0; 3] };
+                let mut bits = 0usize;
+                let dc = CreateCompatibleDC(0);
+                if dc != 0 {
+                    let bmp = CreateDIBSection(dc, &i, 0, &mut bits, 0, 0);
+                    if bmp != 0 && bits != 0 {
+                        std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, 32 * 32 * 4);
+                        t.app_icon_old = SelectObject(dc, bmp);
+                        t.app_icon_dc = dc;
+                        t.app_icon = bmp;
+                        t.app_icon_has = true;
+                    } else { DeleteDC(dc); }
+                }
+            }
+        }
+    }
+    bar_changed();
+}
+pub fn set_info(text: &str) { let t = s(); if t.info_text != text { t.info_text = text.to_string(); } }
+fn toggle_pin() {
+    let t = s();
+    t.pin = !t.pin;
+    let _ = std::fs::write(format!("{}\\window.pin", data()), if t.pin { "1" } else { "0" });
+    unsafe { SetWindowPos(t.wnd, if t.pin { -1 } else { -2 }, 0, 0, 0, 0, 0x0013); }
+    bar_changed();
+    t.asks.push(Ask::Say(if t.pin { "Siempre encima: ON".into() } else { "Siempre encima: OFF".into() }));
+}
+fn toggle_night() {
+    let t = s();
+    t.night = !t.night;
+    let _ = std::fs::write(format!("{}\\window.night", data()), if t.night { "1" } else { "0" });
+    unsafe { apply_theme(); }
+    bar_changed();
+    t.asks.push(Ask::Night(t.night));
+    t.asks.push(Ask::Say(if t.night { "Modo oscuro: ON".into() } else { "Modo oscuro: OFF".into() }));
+}
+fn apply_preset(w: i32, h: i32) {
+    let t = s();
+    let (cw, ch) = if w == 430 && h == 860 {
+        // Tall proportional phone ratio (9:19.5) scaled to monitor height
+        let mut a = Rect::default();
+        unsafe { SystemParametersInfoW(0x30, 0, &mut a, 0); }
+        let mh = (a.b - a.t - t.bar - 16).clamp(540, 900) & !1;
+        let mw = ((mh as f32 * 9.0 / 19.5).round() as i32).max(320) & !1;
+        (mw, mh)
+    } else {
+        clamp_size(w, h)
+    };
+    if t.big { unsafe { fill(false); } }
+    if unsafe { IsZoomed(t.wnd) != 0 } { unsafe { ShowWindow(t.wnd, 9); } }
+    let mut r = Rect::default();
+    unsafe { GetWindowRect(t.wnd, &mut r); }
+    let (fw, fh) = (cw, ch + t.bar);
+    let a = unsafe { monitor_of(t.wnd, false) };
+    let x = ((r.l + r.r - fw) / 2).min(a.r - fw).max(a.l);
+    let y = ((r.t + r.b - fh) / 2).min(a.b - fh).max(a.t);
+    unsafe { SetWindowPos(t.wnd, 0, x, y, fw, fh, 0x14); }
+    layout();
+    t.last_sz = (cw, ch);
+    t.asks.push(Ask::Resize(cw, ch));
+    let _ = std::fs::write(format!("{}\\window.size", data()), format!("{cw}x{ch}"));
+    save_geom();
+}
+/// Show a lightweight Windows tray balloon notification.
+pub fn notify(title: &str, body: &str) {
+    let t = s();
+    if t.wnd == 0 { return; }
+    let f = far("shell32.dll", c"Shell_NotifyIconW");
+    if f == 0 { return; }
+    #[repr(C)]
+    struct Nid { cb: u32, wnd: H, id: u32, flags: u32, msg: u32, icon: H, tip: [u16; 128], state: u32, mask: u32, info: [u16; 256], ver: u32, info_title: [u16; 64], info_flags: u32, guid: [u8; 16], balloon_icon: H }
+    unsafe {
+        let f: unsafe extern "system" fn(u32, *mut Nid) -> i32 = std::mem::transmute(f);
+        let mut n: Nid = std::mem::zeroed();
+        n.cb = std::mem::size_of::<Nid>() as u32;
+        n.wnd = t.wnd;
+        n.id = 1;
+        let put = |dst: &mut [u16], s: &str| { let lim = dst.len() - 1; for (o, c) in dst.iter_mut().zip(s.encode_utf16().take(lim)) { *o = c; } };
+        if !t.tray_on {
+            n.flags = 0x06; // NIF_ICON | NIF_TIP
+            n.icon = t.exe_icon;
+            put(&mut n.tip, "Tinydroid");
+            if f(0, &mut n) != 0 { t.tray_on = true; } // NIM_ADD
+        }
+        if t.tray_on {
+            n.flags = 0x10; // NIF_INFO
+            n.info_flags = 1; // NIIF_INFO
+            put(&mut n.info_title, if title.is_empty() { &t.app_name } else { title });
+            put(&mut n.info, body);
+            f(1, &mut n); // NIM_MODIFY
+        }
+    }
+}
+pub fn copy_dib(w: i32, h: i32, argb: &[u32]) {
+    if w <= 0 || h <= 0 || argb.len() < (w * h) as usize { return; }
+    let hdr = 40usize;
+    let body = (w * h * 4) as usize;
+    unsafe {
+        if !(0..15).any(|i| { if i > 0 { Sleep(5); } OpenClipboard(s().wnd) != 0 }) { return; }
+        EmptyClipboard();
+        let mem = GlobalAlloc(0x0002, hdr + body);
+        if mem != 0 {
+            let p = GlobalLock(mem) as *mut u8;
+            if !p.is_null() {
+                let bmi = Bmi { size: 40, w, h: -h, planes: 1, bits: 32, comp: 0, image: body as u32, xp: 0, yp: 0, used: 0, imp: 0, mask: [0; 3] };
+                std::ptr::copy_nonoverlapping(&bmi as *const Bmi as *const u8, p, hdr);
+                let out = std::slice::from_raw_parts_mut(p.add(hdr) as *mut u32, (w * h) as usize);
+                // Screen grab pixels are RGBA (0xAABBGGRR LE); Windows CF_DIB wants BGRA (0xAARRGGBB LE).
+                for (d, &c) in out.iter_mut().zip(argb.iter()) {
+                    let r = c & 0xff; let g = (c >> 8) & 0xff; let b = (c >> 16) & 0xff;
+                    *d = 0xff00_0000 | (r << 16) | (g << 8) | b;
+                }
+                GlobalUnlock(mem);
+                if SetClipboardData(8, mem) == 0 { GlobalFree(mem); }
+            } else { GlobalFree(mem); }
+        }
+        CloseClipboard();
+    }
 }
 /// As it was left the last time this app ran
 pub fn full(on: bool) { let t = s(); if t.shown { unsafe { fill(on); } } else { t.wish = on; } }
@@ -225,7 +596,11 @@ fn layout() {
     let mut r = Rect::default();
     unsafe { GetClientRect(t.wnd, &mut r); }
     t.client = (r.r, r.b);
-    t.at = inside((t.client.0, t.client.1 - if t.big { 0 } else { t.bar }), t.dev);
+    let top = top_offset();
+    let mut at = inside((t.client.0, (t.client.1 - top).max(1)), t.dev);
+    at.t += top;
+    at.b += top;
+    t.at = at;
 }
 /// Where a device of this size is seen in so much room
 fn inside((cw, ch): (i32, i32), (w, h): (i32, i32)) -> Rect {
@@ -237,14 +612,14 @@ fn inside((cw, ch): (i32, i32), (w, h): (i32, i32)) -> Rect {
     Rect { l, t: y, r: l + aw, b: y + ah }
 }
 /// The same for the window of another process, which does not fill the monitor (check.rs presses there)
-pub fn seen(w: H, dev: (i32, i32)) -> Rect { let mut r = Rect::default(); unsafe { GetClientRect(w, &mut r); } inside((r.r, r.b - 44 * dpi() / 96), dev) }
+pub fn seen(w: H, dev: (i32, i32)) -> Rect { let mut r = Rect::default(); unsafe { GetClientRect(w, &mut r); } let top = BAR_DP * dpi() / 96; let mut a = inside((r.r, r.b - top), dev); a.t += top; a.b += top; a }
 /// Does the picture fit as it is? Otherwise it is scaled, and that needs all of it.
 fn fits() -> bool { let t = s(); (t.at.r - t.at.l, t.at.b - t.at.t) == t.dev }
 /// The way from the sheet into the window, for this part of the picture or all of it
 fn job(parts: Option<carry::Parts>) -> carry::Job {
     let t = s();
     // the bar may lie over it. A game may have as much memory as it wants, and is seen all at once
-    let cut = if t.big && t.up { Rect { l: 0, t: bar_top(), r: t.client.0, b: t.client.1 } } else { Rect::default() };
+    let cut = if t.big && t.up { Rect { l: 0, t: 0, r: t.client.0, b: t.bar } } else { Rect::default() };
     carry::Job { wnd: t.wnd, parts: parts.unwrap_or(carry::Parts::of(IRect::new(0, 0, t.dev.0, t.dev.1))), at: t.at, cut, whole: t.game }
 }
 /// How the last `n` pictures came into the window, for the log; 0: from now on
@@ -312,49 +687,283 @@ pub fn show(all: &IRect, part: &IRect, px: &[u8], stride: usize, more: bool) {
     if parts.all().contains(&IRect::new(0, 0, w, h)) { t.whole = true; }
     if t.shown && (t.whole || fits()) { carry::go(job(Some(parts)), t.when); }
 }
-const BUTTONS: usize = 6;
-/// Where they begin, in hundredths of the width
-const PARTS: [i32; BUTTONS + 1] = [0, 13, 26, 41, 63, 81, 100];
 /// The rates to choose from (tinydroid.Prefs has the same ones)
 const RATES: [u32; 5] = [0, 30, 60, 90, 120];
-/// The middle of a button, in hundredths of the width (check.rs presses them)
-pub fn middle(i: i32) -> i32 { (PARTS[i as usize] + PARTS[i as usize + 1]) / 2 }
-fn button(x: i32, y: i32) -> i32 { let t = s(); if y < bar_top() || y >= t.client.1 || x < 0 || x >= t.client.0 { -1 } else { let p = x * 100 / t.client.0.max(1); PARTS.iter().rposition(|q| *q <= p).unwrap_or(0).min(BUTTONS - 1) as i32 } }
+const DPIS: [i32; 8] = [120, 160, 200, 240, 280, 320, 400, 480];
+const FONT_SCALES: [(f32, &str); 7] = [
+    (0.75, "75% (Muy pequeño)"),
+    (0.85, "85% (Pequeño)"),
+    (1.00, "100% (Normal)"),
+    (1.15, "115% (Grande)"),
+    (1.30, "130% (Más grande)"),
+    (1.50, "150% (Muy grande)"),
+    (1.75, "175% (Enorme)"),
+];
+const PRESETS: [(i32, i32, &str); 6] = [
+    (430, 860, "Teléfono  430×860"),
+    (540, 960, "Teléfono grande  540×960"),
+    (1024, 768, "Tablet  1024×768"),
+    (1280, 720, "Escritorio  1280×720"),
+    (1600, 900, "Panorámico  1600×900"),
+    (1920, 1080, "Full HD  1920×1080"),
+];
+pub fn middle(_i: i32) -> i32 { 50 }
+fn btn_rect(i: i32) -> Rect {
+    let t = s();
+    let d = dpi();
+    let cw = 42 * d / 96;
+    let w = t.client.0;
+    let h = t.bar;
+    match i {
+        0 => Rect { l: 0, t: 0, r: 38 * d / 96, b: h },            // Back arrow (far left)
+        1 => Rect { l: w - cw * 5, t: 0, r: w - cw * 4, b: h },    // Switch apps
+        2 => Rect { l: w - cw * 4, t: 0, r: w - cw * 3, b: h },    // More menu (...)
+        3 => Rect { l: w - cw * 3, t: 0, r: w - cw * 2, b: h },    // Minimize
+        4 => Rect { l: w - cw * 2, t: 0, r: w - cw, b: h },        // Maximize/Restore
+        5 => Rect { l: w - cw, t: 0, r: w, b: h },                 // Close
+        _ => Rect::default(),
+    }
+}
+fn button(x: i32, y: i32) -> i32 {
+    let t = s();
+    if t.big && !t.up { return -1; }
+    if y < 0 || y >= t.bar || x < 0 || x >= t.client.0 { return -1; }
+    for i in 0..=5 {
+        let r = btn_rect(i);
+        if x >= r.l && x < r.r && y >= r.t && y < r.b { return i; }
+    }
+    -1
+}
 unsafe fn draw_bar(dc: H) {
     let t = s();
-    // smaller letters in a window that is not so wide
-    if t.font == 0 { t.font = CreateFontW(-(15 * t.bar / 44).min(t.client.0 / 40).max(9), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()); }
-    let (dark, lit) = (CreateSolidBrush(DARK), CreateSolidBrush(LIT));
-    let old = SelectObject(dc, t.font);
-    SetBkMode(dc, 1);
-    let rate = if t.fps == 0 { tr!("Dynamic FPS").to_string() } else { format!("{} FPS", t.fps) };
-    for (i, n) in [tr!("Back"), tr!("Home"), tr!("Open APK"), if t.net { tr!("Network on") } else { tr!("Network off") }, &rate, if t.big { tr!("Window") } else { tr!("Full screen") }].iter().enumerate() {
-        let mut r = Rect { l: t.client.0 * PARTS[i] / 100, t: bar_top(), r: t.client.0 * PARTS[i + 1] / 100, b: t.client.1 };
-        FillRect(dc, &r, if t.hover == i as i32 { lit } else { dark });
-        SetTextColor(dc, if i == 3 && !t.net { DIM } else { LIGHT });
-        DrawTextW(dc, wide(n).as_ptr(), -1, &mut r, 0x8025);
+    let d = dpi();
+    let px = |v: i32| v * d / 96;
+    let dark = bar_dark();
+    let (bg_c, fg_c, hov_c, sep_c) = if dark { (BG_DARK, FG_DARK, HOV_DARK, SEP_DARK) } else { (BG_LIGHT, FG_LIGHT, HOV_LIGHT, SEP_LIGHT) };
+
+    let bg = CreateSolidBrush(bg_c);
+    FillRect(dc, &Rect { l: 0, t: 0, r: t.client.0, b: t.bar }, bg);
+    DeleteObject(bg);
+
+    // Hairline bottom separator (no vertical divider — matches Plus/Phone Link)
+    let sep = CreateSolidBrush(sep_c);
+    FillRect(dc, &Rect { l: 0, t: t.bar - 1, r: t.client.0, b: t.bar }, sep);
+    DeleteObject(sep);
+
+    // Native Windows 11 fonts: Segoe UI 12px regular + Segoe Fluent Icons
+    if t.font_bold == 0 { t.font_bold = CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()); }
+    if t.font_small == 0 {
+        let mut f = CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe Fluent Icons").as_ptr());
+        if f == 0 { f = CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe MDL2 Assets").as_ptr()); }
+        t.font_small = f;
     }
-    SelectObject(dc, old);
-    DeleteObject(dark);
-    DeleteObject(lit);
+    if t.font == 0 {
+        let mut f = CreateFontW(-px(10), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe Fluent Icons").as_ptr());
+        if f == 0 { f = CreateFontW(-px(10), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe MDL2 Assets").as_ptr()); }
+        t.font = f;
+    }
+
+    let hov = CreateSolidBrush(hov_c);
+    let red = CreateSolidBrush(CLOSE_HOV);
+    SetBkMode(dc, 1);
+
+    let old_f = SelectObject(dc, t.font_small);
+    let zoomed = IsZoomed(t.wnd) != 0;
+    let glyphs = [
+        "\u{E72B}",                                    // ← Back
+        "\u{E7C4}",                                    // Overlapping windows (Switch apps)
+        "\u{E712}",                                    // More (...) exact Plus/Phone Link menu
+        "\u{E921}",                                    // ─ Minimize
+        if zoomed { "\u{E923}" } else { "\u{E922}" }, // ❐ / □ Maximize
+        "\u{E8BB}",                                    // × Close
+    ];
+    for (i, g) in glyphs.iter().enumerate() {
+        let mut r = btn_rect(i as i32);
+        if r.r <= r.l { continue; }
+        SelectObject(dc, if i < 3 { t.font_small } else { t.font });
+        let is_close_hov = i == 5 && t.hover == 5;
+        if t.hover == i as i32 {
+            FillRect(dc, &Rect { l: r.l, t: r.t, r: r.r, b: r.b - 1 }, if is_close_hov { red } else { hov });
+        }
+        SetTextColor(dc, if is_close_hov { 0x00ff_ffff } else if i >= 3 && dark && t.hover != i as i32 { 0x00c8_c8c8 } else { fg_c });
+        DrawTextW(dc, wide(g).as_ptr(), -1, &mut r, 0x0025 | 0x0100); // DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOCLIP
+    }
+    DeleteObject(hov);
+    DeleteObject(red);
+
+    // App icon (18x18) right after Back arrow, centered vertically
+    let ix = btn_rect(0).r + px(4);
+    let isz = px(18);
+    let iy = (t.bar - isz) / 2;
+    if t.app_icon_has && t.app_icon_dc != 0 {
+        let ab = far("msimg32.dll", c"AlphaBlend");
+        if ab != 0 {
+            let ab: unsafe extern "system" fn(H, i32, i32, i32, i32, H, i32, i32, i32, i32, u32) -> i32 = std::mem::transmute(ab);
+            ab(dc, ix, iy, isz, isz, t.app_icon_dc, 0, 0, 32, 32, 0x01ff_0000);
+        } else {
+            BitBlt(dc, ix, iy, isz.min(32), isz.min(32), t.app_icon_dc, 0, 0, 0x00cc_0020);
+        }
+    } else if t.exe_icon != 0 {
+        let di = far("user32.dll", c"DrawIconEx");
+        if di != 0 {
+            let di: unsafe extern "system" fn(H, i32, i32, H, i32, i32, u32, H, u32) -> i32 = std::mem::transmute(di);
+            di(dc, ix, iy, t.exe_icon, isz, isz, 0, 0, 3);
+        }
+    }
+
+    let tx = ix + isz + px(9);
+    let max_r = btn_rect(1).l - px(8);
+    if max_r > tx {
+        SelectObject(dc, t.font_bold);
+        SetTextColor(dc, fg_c);
+        let mut nr = Rect { l: tx, t: 0, r: max_r, b: t.bar };
+        DrawTextW(dc, wide(&t.app_name).as_ptr(), -1, &mut nr, 0x0024 | 0x8000); // DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
+    }
+    SelectObject(dc, old_f);
 }
-/// Which rate, and what else there is to choose: a menu over the button
+/// List installed user apps from storage/data/system/apps/*.txt: (label, guest_apk_path).
+fn installed_apps() -> Vec<(String, String)> {
+    let dir = format!("{}\\data\\system\\apps", data());
+    let Ok(rd) = std::fs::read_dir(&dir) else { return vec![]; };
+    let mut apps = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("data-app-") || !name.ends_with(".txt") { continue; }
+        let Ok(txt) = std::fs::read_to_string(entry.path()) else { continue; };
+        let lines: Vec<&str> = txt.lines().collect();
+        if lines.len() < 3 { continue; }
+        let label = lines[2].trim();
+        let pkg = lines[1].trim();
+        let base = name.trim_start_matches("data-app-").trim_end_matches(".txt");
+        let path = format!("/data/app/{base}");
+        let disp = if label.is_empty() { pkg.to_string() } else { label.to_string() };
+        apps.push((disp, path));
+    }
+    apps.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    apps
+}
+/// Open the quick app switcher popup beneath the ⊞ button.
+unsafe fn switch_app() {
+    let t = s();
+    let m = CreatePopupMenu();
+    if m == 0 { return; }
+    let apps = installed_apps();
+    let add = |f: u32, id: usize, x: &str| { AppendMenuW(m, f, id, wide(x).as_ptr()); };
+    add(if t.app_name == "Tinydroid" { 8 } else { 0 }, 1, "Inicio");
+    if !apps.is_empty() {
+        add(0x800, 0, "");
+        for (i, (label, _)) in apps.iter().enumerate().take(40) {
+            let cur = label.eq_ignore_ascii_case(&t.app_name);
+            add(if cur { 8 } else { 0 }, 100 + i, label);
+        }
+    }
+    add(0x800, 0, "");
+    add(0, 2, "Abrir APK...");
+    let r = btn_rect(1);
+    let mut p = Point { x: r.r, y: t.bar };
+    ClientToScreen(t.wnd, &mut p);
+    let i = TrackPopupMenu(m, 0x10a, p.x, p.y, 0, t.wnd, 0);
+    DestroyMenu(m);
+    if i == 1 {
+        t.asks.push(Ask::Install(String::new()));
+    } else if i == 2 {
+        pick(None);
+    } else if i >= 100 {
+        if let Some((_, path)) = apps.get((i - 100) as usize) {
+            t.asks.push(Ask::Install(path.clone()));
+        }
+    }
+}
+/// Open the clean Spanish dropdown menu anchored below the right-side menu (≡) button.
 unsafe fn choose() {
     let t = s();
     let m = CreatePopupMenu();
     if m == 0 { return; }
-    for (i, r) in RATES.iter().enumerate() { AppendMenuW(m, if *r == t.fps { 8 } else { 0 }, i + 1, wide(&if *r == 0 { tr!("Dynamic (follows the monitor, as needed)").to_string() } else { format!("{r} FPS") }).as_ptr()); }
-    let more = |f: u32, id: usize, x: &str| { AppendMenuW(m, f, id, wide(x).as_ptr()); };
-    more(0x800, 0, "");
-    for (i, x) in [tr!("Game mode: automatic"), tr!("Game mode: on"), tr!("Game mode: off")].iter().enumerate() { more(if t.how == i as u8 { 8 } else { 0 }, 20 + i, x); }
-    more(0x800, 0, "");
-    for (id, x, key) in [(10, tr!("Rotate screen"), "Ctrl+R"), (11, tr!("Show FPS"), "F10"), (12, if t.big { tr!("Exit full screen") } else { tr!("Full screen") }, "F11")] { more(0, id, &format!("{x}\t{key}")); }
-    let mut p = Point { x: t.client.0 * PARTS[5] / 100, y: bar_top() - 8 };
+    let sub_sz = CreatePopupMenu();
+    let sub_dpi = CreatePopupMenu();
+    let sub_txt = CreatePopupMenu();
+    let sub_fps = CreatePopupMenu();
+    let sub_game = CreatePopupMenu();
+    let add = |menu: H, f: u32, id: usize, x: &str| { AppendMenuW(menu, f, id, wide(x).as_ptr()); };
+
+    add(m, 0, 1, "Inicio");
+    add(m, 0, 2, "Abrir APK...");
+    add(m, if t.net { 8 } else { 0 }, 3, if t.net { "Red: Activada" } else { "Red: Desactivada" });
+    add(m, 0x800, 0, "");
+    add(m, if t.dev.0 <= 500 && t.dev.1 >= 700 { 8 } else { 0 }, 40, "Modo Teléfono (430×860)");
+    add(m, if t.dev == (1024, 768) { 8 } else { 0 }, 42, "Modo Tablet (1024×768)");
+    add(m, if t.dev == (1280, 720) { 8 } else { 0 }, 43, "Modo Escritorio (1280×720)");
+    add(m, 0x800, 0, "");
+    add(m, if t.free { 8 } else { 0 }, 13, "Tamaño dinámico\tCtrl+Shift+D");
+    for (i, (_, _, label)) in PRESETS.iter().enumerate() { add(sub_sz, 0, 40 + i, label); }
+    add(m, 0x10, sub_sz as usize, "Otros tamaños");
+    for (i, &dp) in DPIS.iter().enumerate() {
+        let lbl = match dp {
+            120 => "120 DPI (Ultra compacto)",
+            160 => "160 DPI (Muy compacto)",
+            200 => "200 DPI (Compacto)",
+            240 => "240 DPI (Normal)",
+            280 => "280 DPI (Mediano)",
+            320 => "320 DPI (Grande)",
+            400 => "400 DPI (Más grande)",
+            _ => "480 DPI (Extra grande)",
+        };
+        add(sub_dpi, if t.dots == dp { 8 } else { 0 }, 50 + i, lbl);
+    }
+    add(sub_dpi, 0x800, 0, "");
+    add(sub_dpi, 0, 58, "Más pequeño  (-10 DPI)");
+    add(sub_dpi, 0, 59, "Más grande  (+10 DPI)");
+    add(sub_dpi, 0, 70, "DPI manual...");
+    add(m, 0x10, sub_dpi as usize, &format!("Visualización / DPI: {}", t.dots));
+    for (i, &(fs, lbl)) in FONT_SCALES.iter().enumerate() {
+        add(sub_txt, if (t.font_scale - fs).abs() < 0.02 { 8 } else { 0 }, 80 + i, lbl);
+    }
+    add(m, 0x10, sub_txt as usize, &format!("Tamaño de texto: {}%", (t.font_scale * 100.0).round() as i32));
+    add(m, if t.night { 8 } else { 0 }, 14, "Modo oscuro");
+    add(m, 0, 10, "Rotar pantalla\tCtrl+R");
+    add(m, 0x800, 0, "");
+    for (i, &r) in RATES.iter().enumerate() {
+        let lbl = if r == 0 { "Dinámico (sigue al monitor)".to_string() } else { format!("{r} FPS") };
+        add(sub_fps, if r == t.fps { 8 } else { 0 }, 60 + i, &lbl);
+    }
+    add(m, 0x10, sub_fps as usize, &if t.fps == 0 { "FPS: Dinámico".to_string() } else { format!("FPS: {}", t.fps) });
+    for (i, x) in ["Automático", "Activado", "Desactivado"].iter().enumerate() { add(sub_game, if t.how == i as u8 { 8 } else { 0 }, 20 + i, x); }
+    add(m, 0x10, sub_game as usize, match t.how { 1 => "Modo juego: Activado", 2 => "Modo juego: Desactivado", _ => "Modo juego: Auto" });
+    add(m, if t.pin { 8 } else { 0 }, 15, "Siempre encima");
+    add(m, 0, 16, "Captura de pantalla\tCtrl+Shift+S");
+    add(m, 0, 11, "Mostrar FPS\tF10");
+    add(m, if t.big { 8 } else { 0 }, 12, if t.big { "Salir de pantalla completa\tF11" } else { "Pantalla completa\tF11" });
+    add(m, 0x800, 0, "");
+    let info_lbl = if t.info_text.is_empty() { format!("{}×{}", t.dev.0, t.dev.1) } else { format!("{}×{}  ·  {}", t.dev.0, t.dev.1, t.info_text) };
+    add(m, 0x01 | 0x02, 0, &info_lbl);
+
+    let r = btn_rect(2);
+    let mut p = Point { x: r.r, y: t.bar };
     ClientToScreen(t.wnd, &mut p);
-    // it answers when something was chosen; meanwhile the device goes on with a timer
-    let i = TrackPopupMenu(m, 0x128, p.x, p.y, 0, t.wnd, 0);
+    // TPM_RIGHTALIGN (0x8) | TPM_TOPALIGN (0x0) | TPM_RETURNCMD (0x100) | TPM_RIGHTBUTTON (0x2)
+    let i = TrackPopupMenu(m, 0x10a, p.x, p.y, 0, t.wnd, 0);
     DestroyMenu(m);
-    match i { 1..=5 => t.asks.push(Ask::Fps(RATES[i as usize - 1])), 10 => t.asks.push(Ask::Turn), 11 => t.asks.push(Ask::Meter), 12 => toggle(), 20..=22 => t.asks.push(Ask::Game(["auto", "on", "off"][i as usize - 20])), _ => {} }
+    match i {
+        1 => key(3),
+        2 => pick(None),
+        3 => t.asks.push(Ask::Net),
+        10 => { t.snap = true; t.asks.push(Ask::Turn); }
+        11 => t.asks.push(Ask::Meter),
+        12 => toggle(),
+        13 => toggle_free(),
+        14 => toggle_night(),
+        15 => toggle_pin(),
+        16 => t.asks.push(Ask::Shot),
+        20..=22 => t.asks.push(Ask::Game(["auto", "on", "off"][i as usize - 20])),
+        40..=45 => { let (pw, ph, _) = PRESETS[i as usize - 40]; apply_preset(pw, ph); }
+        50..=57 => apply_dpi(DPIS[i as usize - 50]),
+        58 => apply_dpi(t.dots - 10),
+        59 => apply_dpi(t.dots + 10),
+        70 => ask_dpi(),
+        80..=86 => apply_font_scale(FONT_SCALES[i as usize - 80].0),
+        60..=64 => t.asks.push(Ask::Fps(RATES[i as usize - 60])),
+        _ => {}
+    }
 }
 /// Which of the three was chosen for games: 0 as the app is, 1 always, 2 never
 pub fn chosen(n: u8) { s().how = n; }
@@ -394,7 +1003,7 @@ pub fn beat(now: u64, hz: u32, game: bool) -> Option<(u64, u64, u64)> {
 /// The next picture has to wait so long (ns) until somebody may see it.
 pub fn hold(ns: u64) { s().when = if ns == 0 { 0 } else { carry::after(ns) }; }
 /// The buttons at the bottom say something else now.
-pub fn bar_changed() { let t = s(); let r = Rect { l: 0, t: bar_top(), r: t.client.0, b: t.client.1 }; unsafe { InvalidateRect(t.wnd, &r, 0); } }
+pub fn bar_changed() { let t = s(); let r = Rect { l: 0, t: 0, r: t.client.0, b: t.bar }; unsafe { InvalidateRect(t.wnd, &r, 0); } }
 fn point(x: i32, y: i32) -> (f32, f32) { let t = s(); let a = t.at; ((x - a.l) as f32 * t.dev.0 as f32 / (a.r - a.l).max(1) as f32, (y - a.t) as f32 * t.dev.1 as f32 / (a.b - a.t).max(1) as f32) }
 /// Shift, Ctrl and the left Alt as Android counts them
 fn meta() -> i32 { let d = |k| unsafe { GetKeyState(k) < 0 }; (if d(0x10) { 0x41 } else { 0 }) | (if d(0x11) { 0x3000 } else { 0 }) | if unsafe { GetKeyState(0x14) } & 1 != 0 { 0x10_0000 } else { 0 } }
@@ -446,16 +1055,51 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
             }
             return 1;
         }
+        0x83 => {
+            if a != 0 && !t.big && IsZoomed(w) != 0 {
+                let m = monitor_of(w, false);
+                let r = &mut *(b as *mut Rect);
+                *r = m;
+            }
+            return 0;
+        }
+        0x85 => return 0,
+        0x86 => return 1,
+        0x1a => { apply_theme(); bar_changed(); }
+        0x84 => {
+            let mut p = Point { x: at.0, y: at.1 };
+            ScreenToClient(w, &mut p);
+            if !t.big && IsZoomed(w) == 0 {
+                let g = (6 * dpi() / 96).max(5);
+                let (cw, ch) = t.client;
+                let left = p.x < g;
+                let right = p.x >= cw - g;
+                let top = p.y < g;
+                let bot = p.y >= ch - g;
+                if top && left { return 13; }
+                if top && right { return 14; }
+                if bot && left { return 16; }
+                if bot && right { return 17; }
+                if left { return 10; }
+                if right { return 11; }
+                if top { return 12; }
+                if bot { return 15; }
+            }
+            if (!t.big || t.up) && p.y >= 0 && p.y < t.bar {
+                if button(p.x, p.y) >= 0 { return 1; }
+                return 2; // HTCAPTION (drag, double-click maximize, system menu)
+            }
+            return 1;
+        }
         0x0f => {
             let mut p: Paint = std::mem::zeroed();
             let dc = BeginPaint(w, &mut p);
             let (c, v) = (t.client, t.at);
-            let black = CreateSolidBrush(if t.big { 0 } else { DARK });
-            // the bar first: the picture leaves it out
-            if bar_top() < c.1 { draw_bar(dc); }
-            for r in [Rect { l: 0, t: 0, r: c.0, b: v.t }, Rect { l: 0, t: v.b, r: c.0, b: bar_top() }, Rect { l: 0, t: v.t, r: v.l, b: v.b }, Rect { l: v.r, t: v.t, r: c.0, b: v.b.min(bar_top()) }] { if r.r > r.l && r.b > r.t { FillRect(dc, &r, black); } }
-            DeleteObject(black);
-            // without the picture the device has to draw that part again
+            let top = top_offset();
+            let bg = CreateSolidBrush(if t.big { 0 } else if bar_dark() { BG_DARK } else { BG_LIGHT });
+            if !t.big || t.up { draw_bar(dc); }
+            for r in [Rect { l: 0, t: top, r: c.0, b: v.t }, Rect { l: 0, t: v.b, r: c.0, b: c.1 }, Rect { l: 0, t: v.t.max(top), r: v.l, b: v.b }, Rect { l: v.r, t: v.t.max(top), r: c.0, b: v.b }] { if r.r > r.l && r.b > r.t { FillRect(dc, &r, bg); } }
+            DeleteObject(bg);
             let q = Rect { l: p.rc.l.max(v.l) - v.l, t: p.rc.t.max(v.t) - v.t, r: p.rc.r.min(v.r) - v.l, b: p.rc.b.min(v.b) - v.t };
             if t.whole { carry::paint(dc, &job(None)); } else if q.r > q.l && q.b > q.t { t.again = if !fits() { Rect { l: 0, t: 0, r: t.dev.0, b: t.dev.1 } } else if t.again.r == 0 { q } else { let o = t.again; Rect { l: o.l.min(q.l), t: o.t.min(q.t), r: o.r.max(q.r), b: o.b.max(q.b) } }; }
             EndPaint(w, &p);
@@ -464,9 +1108,23 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
         0x14 => return 1,
         0x05 => {
             // the size it had before it was maximized may be that of a device that stood
-            if a == 0 && t.wide && !t.big { t.askew = true; }
+            if a == 0 && t.wide && !t.big && !t.free { t.askew = true; }
+            let was_wide = t.wide;
             if a != 1 { t.wide = a == 2; }
-            if a != 1 && t.wnd != 0 { if t.font != 0 { DeleteObject(t.font); t.font = 0; } layout(); InvalidateRect(w, std::ptr::null(), 0); }
+            if a != 1 && t.wnd != 0 {
+                if t.font != 0 { DeleteObject(t.font); t.font = 0; }
+                layout();
+                if t.free && t.shown && !t.big {
+                    if t.modal {
+                        if let Some(sz) = client_dev() {
+                            if sz != t.drag_sz { t.drag_sz = sz; t.drag_at = Some(Instant::now()); }
+                        }
+                    } else if a == 2 || was_wide {
+                        request_resize(false);
+                    }
+                }
+                InvalidateRect(w, std::ptr::null(), 0);
+            }
             return 0;
         }
         0x201 | 0x203 => {
@@ -483,8 +1141,7 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
         0x200 => {
             if at != t.mouse || t.moved.is_none() { t.mouse = at; t.moved = Some(Instant::now()); if t.gone { t.gone = false; SetCursor(LoadCursorW(0, 32512)); } }
             if t.big && !t.down {
-                // the bar comes when the mouse is at the lower edge, and goes when it leaves
-                let up = at.1 >= t.client.1 - if t.up { t.bar * 3 / 2 } else { 3 };
+                let up = at.1 <= if t.up { t.bar + 14 } else { 4 };
                 if up != t.up { t.up = true; bar_changed(); t.up = up; }
             }
             if t.down {
@@ -502,14 +1159,14 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
             let (d, p) = (std::mem::take(&mut t.down), std::mem::replace(&mut t.press, -1));
             ReleaseCapture();
             if d { let p = point(at.0, at.1); t.input.push(In::Touch(1, p.0, p.1)); }
-            if p >= 0 && p == i { match i { 0 => key(4), 1 => key(3), 2 => pick(None), 3 => t.asks.push(Ask::Net), 4 => choose(), _ => toggle() } }
+            if p >= 0 && p == i { match i { 0 => key(4), 1 => switch_app(), 2 => choose(), 3 => { ShowWindow(w, 6); }, 4 => { ShowWindow(w, if IsZoomed(w) != 0 { 9 } else { 3 }); }, 5 => { PostMessageW(w, 0x10, 0, 0); }, _ => {} } }
             return 0;
         }
         0x215 => { if t.down { t.down = false; t.input.push(In::Touch(3, 0., 0.)); } return 0; }
         0x2a3 => { if t.hover >= 0 { t.hover = -1; bar_changed(); } if t.up { bar_changed(); t.up = false; } return 0; }
         // a mouse that rests is in the way of a film or a game
         0x20 => { if t.gone && b as u16 == 1 { SetCursor(0); return 1; } }
-        0x08 => { release(); return 0; }
+        0x08 => { release(); if t.hover >= 0 { t.hover = -1; bar_changed(); } return 0; }
         0x205 | 0x20c => { key(4); return if m == 0x20c { 1 } else { 0 }; }
         // the wheel is a finger that drags (Wm.wheel); a touchpad sends the same in small steps, and to the side as well
         0x20a | 0x20e => {
@@ -527,7 +1184,10 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
             let (ctrl, alt, again) = (GetKeyState(0x11) < 0, GetKeyState(0x12) < 0, b >> 30 & 1 != 0);
             if a == 0x56 && ctrl && !alt { paste(); return 0; }
             // what is for the window and not for the device
-            if a == 0x52 && ctrl && !alt { if !again { t.asks.push(Ask::Turn); } t.mute = true; return 0; }
+            if a == 0x52 && ctrl && !alt { if !again { t.snap = true; t.asks.push(Ask::Turn); } t.mute = true; return 0; }
+            if a == 0x44 && ctrl && !alt && GetKeyState(0x10) < 0 { if !again { toggle_free(); } t.mute = true; return 0; }
+            if a == 0x53 && ctrl && !alt && GetKeyState(0x10) < 0 { if !again { t.asks.push(Ask::Shot); } t.mute = true; return 0; }
+            if a == 0x09 && ctrl && !alt { if !again { switch_app(); } t.mute = true; return 0; }
             if a == 0x7a || a == 13 && alt { if !again { toggle(); } return 0; }
             if a == 0x79 { if !again { t.asks.push(Ask::Meter); } return 0; }
             // (Ctrl+Shift+F9 is for the keys of a game and never a text: core/src/keymap.rs)
@@ -562,7 +1222,7 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
             if b & 8 != 0 || b == 0 { let x = if b == 0 { String::new() } else { worded(8) }; if t.half || !x.is_empty() { t.half = !x.is_empty(); t.input.push(In::Half(x)); } }
             return 0;
         }
-        0x10 => { t.asks.push(Ask::Close); return 0; }
+        0x10 => { save_geom(); t.asks.push(Ask::Close); return 0; }
         0x16 => { if a != 0 { t.asks.push(Ask::Close); let e = Instant::now() + Duration::from_secs(3); while Instant::now() < e { step(); } } return 0; }
         0x233 => {
             let (q, f) = (far("shell32.dll", c"DragQueryFileW"), far("shell32.dll", c"DragFinish"));
@@ -581,12 +1241,25 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
         0x231 | 0x211 => { if m == 0x211 { release(); } t.modal = true; SetTimer(w, 1, 10, 0); }
         0x232 | 0x212 => {
             t.modal = false;
+            t.drag_at = None;
             KillTimer(w, 1);
             // from now on somebody wants it in this size, whichever way the device is held
-            if m == 0x232 && !t.big && IsZoomed(w) == 0 { t.zoom = (t.at.r - t.at.l) as f32 / t.dev.0 as f32; }
+            if m == 0x232 && !t.big && IsZoomed(w) == 0 {
+                t.zoom = (t.at.r - t.at.l) as f32 / t.dev.0 as f32;
+                if t.free { request_resize(true); }
+            }
         }
-        0x113 => { if t.modal { step(); } return 0; }
-        0x2e0 => { let r = &*(b as *const Rect); t.bar = 44 * (a & 0xffff) as i32 / 96; if t.font != 0 { DeleteObject(t.font); t.font = 0; } SetWindowPos(w, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x14); return 0; }
+        0x113 => {
+            if t.modal {
+                if t.free && t.drag_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(120)) {
+                    t.drag_at = None;
+                    request_resize(false);
+                }
+                step();
+            }
+            return 0;
+        }
+        0x2e0 => { let r = &*(b as *const Rect); t.bar = BAR_DP * (a & 0xffff) as i32 / 96; for f in [&mut t.font, &mut t.font_bold, &mut t.font_small] { if *f != 0 { DeleteObject(*f); *f = 0; } } SetWindowPos(w, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x14); return 0; }
         _ => {}
     }
     DefWindowProcW(w, m, a, b)
@@ -634,7 +1307,7 @@ pub fn pump(m: &mut Machine) {
     // (while somebody drags it Windows has its own idea of how big it is)
     if t.askew && !t.modal {
         t.askew = false;
-        unsafe { if !t.big && IsZoomed(t.wnd) == 0 && IsIconic(t.wnd) == 0 && (t.client.0 > t.client.1 - t.bar) != (t.dev.0 > t.dev.1) { let mut r = Rect::default(); GetWindowRect(t.wnd, &mut r); shape(r); } }
+        unsafe { if !t.free && !t.big && IsZoomed(t.wnd) == 0 && IsIconic(t.wnd) == 0 && (t.client.0 > t.client.1 - t.bar) != (t.dev.0 > t.dev.1) { let mut r = Rect::default(); GetWindowRect(t.wnd, &mut r); shape(r); } }
     }
     for i in std::mem::take(&mut t.input) { match i { In::Touch(a, x, y) => m.touch(a, x, y), In::Wheel(x, y, dx, dy, n) => m.wheel(x, y, dx, dy, n), In::Key(d, c, k) => m.key(!d as i32, c, k), In::Text(x) => m.text(&x), In::Half(x) => m.compose(&x) } }
     let r = std::mem::take(&mut t.again);
@@ -673,11 +1346,11 @@ fn reveal() {
         let mut r = Rect::default();
         if o == 0 || IsWindow(o) == 0 {
             let p = t.place;
-            if p.r - p.l > 100 && p.b - p.t > 100 {
-                let k = ((p.r - p.l - frame(0, 0).0) as f32 / t.dev.0 as f32).min((p.b - p.t - frame(0, 0).1 - t.bar) as f32 / t.dev.1 as f32);
+            if !t.free && p.r - p.l > 100 && p.b - p.t > 100 {
+                let k = ((p.r - p.l) as f32 / t.dev.0 as f32).min((p.b - p.t - t.bar) as f32 / t.dev.1 as f32);
                 if k > 0.1 && (k < 0.98 || k > 1.02) { t.zoom = k; }
                 shape(p);
-            } else if t.dev.0 > t.dev.1 { GetWindowRect(t.wnd, &mut r); shape(r); }
+            } else if !t.free && t.dev.0 > t.dev.1 { GetWindowRect(t.wnd, &mut r); shape(r); }
             if t.wish { fill(true); }
             ShowWindow(t.wnd, 10);
             SetForegroundWindow(t.wnd);
@@ -697,11 +1370,12 @@ fn reveal() {
                 let k = (ow / w as f32).min(oh / h as f32);
                 if k > 0.1 && (k < 0.98 || k > 1.02) { t.zoom = k; } else { t.zoom = 1.; }
             }
-            if !was && (ow > oh) == lies { SetWindowPos(t.wnd, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x14); } else { shape(r); }
+            if !was && (t.free || (ow > oh) == lies) { SetWindowPos(t.wnd, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x14); } else { shape(r); }
             if t.wish { fill(true); }
             SetWindowPos(t.wnd, 0, 0, 0, 0, 0, 0x43);
         }
         layout();
+        if t.free && !t.big && IsIconic(t.wnd) == 0 { request_resize(true); }
         SetForegroundWindow(t.wnd);
         messages();
         PostMessageW(o, GONE, 0, 0);

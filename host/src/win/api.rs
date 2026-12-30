@@ -165,7 +165,6 @@ extern "system" {
     pub fn IsIconic(w: H) -> i32;
     pub fn IsZoomed(w: H) -> i32;
     pub fn IsWindow(w: H) -> i32;
-    pub fn CreatePopupMenu() -> H;
     pub fn AppendMenuW(m: H, f: u32, id: usize, s: *const u16) -> i32;
     pub fn TrackPopupMenu(m: H, f: u32, x: i32, y: i32, z: i32, w: H, r: usize) -> i32;
     pub fn DestroyMenu(m: H) -> i32;
@@ -175,6 +174,13 @@ extern "system" {
     pub fn GetWindowLongPtrW(w: H, i: i32) -> isize;
     pub fn ClientToScreen(w: H, p: *mut Point) -> i32;
     pub fn SetCursor(c: H) -> H;
+    pub fn EnableWindow(w: H, on: i32) -> i32;
+    pub fn SetFocus(w: H) -> H;
+    pub fn GetWindowTextW(w: H, b: *mut u16, max: i32) -> i32;
+    pub fn SendMessageW(w: H, m: u32, a: usize, b: isize) -> isize;
+    pub fn EmptyClipboard() -> i32;
+    pub fn SetClipboardData(f: u32, h: H) -> H;
+    pub fn CreatePopupMenu() -> H;
 }
 #[link(name = "gdi32")]
 extern "system" {
@@ -191,6 +197,12 @@ extern "system" {
     pub fn CreateFontW(h: i32, w: i32, e: i32, o: i32, weight: i32, it: u32, un: u32, so: u32, cs: u32, op: u32, cp: u32, q: u32, pf: u32, face: *const u16) -> H;
     pub fn GetDeviceCaps(dc: H, i: i32) -> i32;
     pub fn ExcludeClipRect(dc: H, l: i32, t: i32, r: i32, b: i32) -> i32;
+    pub fn CreatePen(style: i32, w: i32, c: u32) -> H;
+    pub fn MoveToEx(dc: H, x: i32, y: i32, p: usize) -> i32;
+    pub fn LineTo(dc: H, x: i32, y: i32) -> i32;
+    pub fn Rectangle(dc: H, l: i32, t: i32, r: i32, b: i32) -> i32;
+    pub fn RoundRect(dc: H, l: i32, t: i32, r: i32, b: i32, rw: i32, rh: i32) -> i32;
+    pub fn GetStockObject(i: i32) -> H;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -206,6 +218,8 @@ extern "system" {
     pub fn GetExitCodeProcess(h: H, c: *mut u32) -> i32;
     pub fn GlobalLock(h: H) -> *const u16;
     pub fn GlobalUnlock(h: H) -> i32;
+    pub fn GlobalAlloc(f: u32, n: usize) -> H;
+    pub fn GlobalFree(h: H) -> H;
     pub fn AttachConsole(pid: u32) -> i32;
     pub fn SetStdHandle(k: u32, h: H) -> i32;
     pub fn GetProcessId(h: H) -> u32;

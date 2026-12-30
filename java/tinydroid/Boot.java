@@ -167,13 +167,22 @@ public final class Boot {
     /** The device is held another way: the next one who asks gets a new one. */
     static void turned() { cfg = null; }
     /** Was it started as a television (--tv)? Then apps see one: a remote control instead of fingers, and their own pages for it. */
+    static boolean night = "1".equals(android.os.SystemProperties.get("tinydroid.night"));
+    static float fontScale = readScale();
+    private static float readScale() {
+        try {
+            String v = android.os.SystemProperties.get("tinydroid.fontscale");
+            if (v != null && !v.isEmpty()) return Math.max(0.6f, Math.min(2.0f, Float.parseFloat(v)));
+        } catch (Throwable ignored) { }
+        return 1f;
+    }
     static boolean tv() { return "1".equals(android.os.SystemProperties.get("tinydroid.tv")); }
     static Configuration config() {
         if (cfg != null) return cfg;
         int[] d = Sys.display();
         Configuration c = new Configuration();
         c.setToDefaults();
-        c.fontScale = 1f;
+        c.fontScale = fontScale;
         c.densityDpi = d[2];
         c.screenWidthDp = c.compatScreenWidthDp = d[0] * 160 / d[2];
         c.screenHeightDp = c.compatScreenHeightDp = (d[1] - Wm.barHeight()) * 160 / d[2];
@@ -188,7 +197,7 @@ public final class Boot {
         c.hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_YES;
         c.navigation = tv() ? Configuration.NAVIGATION_DPAD : Configuration.NAVIGATION_NONAV;
         if (tv()) c.navigationHidden = Configuration.NAVIGATIONHIDDEN_NO;
-        c.uiMode = (tv() ? Configuration.UI_MODE_TYPE_TELEVISION : Configuration.UI_MODE_TYPE_NORMAL) | Configuration.UI_MODE_NIGHT_NO;
+        c.uiMode = (tv() ? Configuration.UI_MODE_TYPE_TELEVISION : Configuration.UI_MODE_TYPE_NORMAL) | (night ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
         c.setLocales(locales);
         c.windowConfiguration.setBounds(new Rect(0, 0, d[0], d[1]));
         c.windowConfiguration.setAppBounds(new Rect(0, 0, d[0], d[1]));

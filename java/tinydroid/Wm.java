@@ -267,6 +267,96 @@ public abstract class Wm extends IWindowManager.Stub {
         if (s.isEmpty() && Sys.display()[4] != r) { user = was; Sys.host("toast 3000 " + (r == 1 ? tr("This app only works in portrait") : tr("This app only works in landscape"))); return; }
         Prefs.held(r);
     }
+    /** From the host window: resize the logical display to WxH pixels in place. */
+    static void resize(String s) {
+        int x = s.indexOf('x');
+        if (x <= 0) return;
+        int w = Integer.parseInt(s.substring(0, x)), h = Integer.parseInt(s.substring(x + 1));
+        int[] d = Sys.display();
+        if (d[0] == w && d[1] == h) return;
+        Sys.resize(w, h);
+        Boot.turned();
+        Misc.Display.changed();
+        Atm.get().follow(true);
+        get().turned(null);
+    }
+    /** From the host window: change display DPI in place. */
+    static void dpi(String s) {
+        int d;
+        try { d = Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return; }
+        d = Math.max(120, Math.min(640, d));
+        if (Sys.display()[2] == d) return;
+        Sys.dpi(d);
+        Boot.turned();
+        Misc.Display.changed();
+        Atm.get().follow(true);
+        get().turned(null);
+    }
+    /** From the host window: toggle Android night/dark mode. */
+    static void night(String s) {
+        boolean on = "1".equals(s.trim());
+        if (Boot.night == on) return;
+        Boot.night = on;
+        Boot.turned();
+        Atm.get().follow(true);
+        get().turned(null);
+    }
+    /** From the host window: change Android fontScale live. */
+    static void fontScale(String s) {
+        float f;
+        try { f = Float.parseFloat(s.trim()); } catch (NumberFormatException e) { return; }
+        f = Math.max(0.6f, Math.min(2.0f, f));
+        if (Math.abs(Boot.fontScale - f) < 0.005f) return;
+        Boot.fontScale = f;
+        Boot.turned();
+        Atm.get().follow(true);
+        get().turned(null);
+    }
+    private static boolean appReported;
+    /** Send current app label and 32x32 BGRA icon to host titlebar once. */
+    static void reportApp() {
+        if (appReported) return;
+        appReported = true;
+        try {
+            if (Pm.get().app == null || Boot.thread == null || Boot.thread.getApplication() == null) return;
+            android.content.pm.PackageManager pm = Boot.thread.getApplication().getPackageManager();
+            android.content.pm.ApplicationInfo ai = Pm.get().app.applicationInfo;
+            String pkg = ai.packageName;
+            if ("id.tinydroid.home".equals(pkg)) {
+                String lbl = android.util.Base64.encodeToString("Tinydroid".getBytes(java.nio.charset.StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+                Sys.host("app " + lbl);
+                return;
+            }
+            CharSequence cs = ai.loadLabel(pm);
+            String label = cs != null && cs.length() > 0 ? cs.toString() : pkg;
+            String lbl = android.util.Base64.encodeToString(label.getBytes(java.nio.charset.StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+            android.graphics.drawable.Drawable dr = ai.loadIcon(pm);
+            if (dr == null) { Sys.host("app " + lbl); return; }
+            int sz = 32;
+            android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(sz, sz, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas cv = new android.graphics.Canvas(bm);
+            dr.setBounds(0, 0, sz, sz);
+            dr.draw(cv);
+            int[] px = new int[sz * sz];
+            bm.getPixels(px, 0, sz, 0, 0, sz, sz);
+            bm.recycle();
+            byte[] out = new byte[sz * sz * 4];
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                int a = (c >>> 24) & 255;
+                int r = (((c >>> 16) & 255) * a + 127) / 255;
+                int g = (((c >>> 8) & 255) * a + 127) / 255;
+                int b = ((c & 255) * a + 127) / 255;
+                int j = i * 4;
+                out[j] = (byte) b;
+                out[j + 1] = (byte) g;
+                out[j + 2] = (byte) r;
+                out[j + 3] = (byte) a;
+            }
+            String ico = android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP);
+            Sys.host("app " + lbl + " " + ico);
+        } catch (Throwable ignored) { }
+    }
     private static IBinder owner(Win w) { while (w.parent != null) w = w.parent; return w.a.token; }
     /** The device is held another way. The windows of this activity get their new places, or without one those that belong to none. */
     void turned(IBinder t) {
